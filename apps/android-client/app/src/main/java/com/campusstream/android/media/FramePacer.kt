@@ -2,18 +2,35 @@ package com.campusstream.android.media
 
 import kotlin.math.ceil
 
+enum class PacingMode(val maxQueueDepth: Int, val catchupRatio: Double) {
+    SMOOTH(4, 0.58),
+    BALANCED(2, 0.55),
+    IMMEDIATE(1, 0.0);
+
+    companion object {
+        fun fromString(raw: String?): PacingMode = when (raw?.trim()?.uppercase()) {
+            "BALANCED" -> BALANCED
+            "IMMEDIATE" -> IMMEDIATE
+            else -> SMOOTH
+        }
+    }
+}
+
 /**
  * Pure-Kotlin VSync frame pacer for remote desktop streams.
  *
- * Prevents Wi-Fi/TCP burst arrivals (2–4 frames decoded within 1–2ms) from being released
- * simultaneously into SurfaceTexture during a single display VSync — which otherwise silently
+ * Prevents Wi-Fi/UDP/TCP burst arrivals (2–4 frames decoded within 1–2ms) from being released
+ * simultaneously into the display surface during a single display VSync — which otherwise silently
  * overwrites intermediate frames on the GPU consumer while inflating naive decoder FPS counters.
  *
- * Caps queued buffer depth to [maxQueueDepth] (default 2) so end-to-end latency stays bounded
- * at <= 1–2 VSync periods while delivering smooth 1-frame-per-interval cadence.
+ * Supports Moonlight-style [PacingMode] profiles:
+ * - [PacingMode.SMOOTH]: depth 4, catchupRatio 0.58 (zero drops on 3–4 frame Wi-Fi bursts)
+ * - [PacingMode.BALANCED]: depth 2, catchupRatio 0.55
+ * - [PacingMode.IMMEDIATE]: depth 1, catchupRatio 0.0 (minimum latency)
  */
 class FramePacer(
-    private val maxQueueDepth: Int = 2,
+    maxQueueDepth: Int = PacingMode.SMOOTH.maxQueueDepth,
+    mode: PacingMode? = null,
 ) {
     data class QueuedFrame(
         val bufferIndex: Int,
@@ -22,6 +39,19 @@ class FramePacer(
 
     private val queue = ArrayDeque<QueuedFrame>()
     private var lastPresentedVsyncNs: Long = Long.MIN_VALUE
+
+    var pacingMode: PacingMode = mode ?: when (maxQueueDepth) {
+        PacingMode.BALANCED.maxQueueDepth -> PacingMode.BALANCED
+        PacingMode.IMMEDIATE.maxQueueDepth -> PacingMode.IMMEDIATE
+        else -> PacingMode.SMOOTH
+    }
+        private set
+
+    var maxQueueDepth: Int = (mode?.maxQueueDepth ?: maxQueueDepth).coerceAtLeast(1)
+        private set
+
+    var catchupRatio: Double = mode?.catchupRatio ?: pacingMode.catchupRatio
+        private set
 
     var targetFps: Int = 60
         set(value) {
@@ -42,6 +72,21 @@ class FramePacer(
     val targetIntervalNs: Long
         get() = 1_000_000_000L / targetFps.coerceIn(15, 120)
 
+    fun setMode(newMode: PacingMode) {
+        pacingMode = newMode
+        maxQueueDepth = newMode.maxQueueDepth.coerceAtLeast(1)
+        catchupRatio = newMode.catchupRatio
+    }
+
+    fun trimToMaxDepth(onDrop: (Int) -> Unit) {
+        val cap = maxQueueDepth.coerceAtLeast(1)
+        while (queue.size > cap) {
+            val dropped = queue.removeFirst()
+            pacingDroppedCount++
+            onDrop(dropped.bufferIndex)
+        }
+    }
+
     fun onDecodedBuffer(
         index: Int,
         nowNs: Long,
@@ -55,11 +100,7 @@ class FramePacer(
             return
         }
         queue.addLast(QueuedFrame(index, nowNs))
-        while (queue.size > maxQueueDepth.coerceAtLeast(1)) {
-            val dropped = queue.removeFirst()
-            pacingDroppedCount++
-            onDrop(dropped.bufferIndex)
-        }
+        trimToMaxDepth(onDrop)
     }
 
     fun onVsync(vsyncTimeNs: Long, onRender: (Int) -> Unit): Boolean {
@@ -68,7 +109,7 @@ class FramePacer(
         val intervalNs = targetIntervalNs
         if (lastPresentedVsyncNs != Long.MIN_VALUE) {
             val elapsed = vsyncTimeNs - lastPresentedVsyncNs
-            val ratio = if (queue.size >= maxQueueDepth) 0.55 else 0.72
+            val ratio = if (queue.size >= maxQueueDepth) catchupRatio else 0.72
             val minElapsed = (intervalNs * ratio).toLong()
             if (elapsed in 0L until minElapsed) {
                 return false

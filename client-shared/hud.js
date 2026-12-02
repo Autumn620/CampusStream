@@ -4,6 +4,7 @@ const MAX_CLIPBOARD_BYTES = 1024 * 1024; // 1 MiB UTF-8 limit
 
 export class StatsHud {
   constructor(container, {
+    mode = 'detailed',
     onPresetChange = null,
     onDisplayChange = null,
     onRequestIdr = null,
@@ -11,6 +12,7 @@ export class StatsHud {
     onClipboardSet = null,
     onToggleCapture = null,
     onUnlockAudio = null,
+    onModeChange = null,
   } = {}) {
     this.container = container;
     this.callbacks = {
@@ -21,21 +23,27 @@ export class StatsHud {
       onClipboardSet,
       onToggleCapture,
       onUnlockAudio,
+      onModeChange,
     };
-    this.visible = true;
+    this.mode = ['mini', 'detailed', 'hidden'].includes(mode) ? mode : 'detailed';
+    this._lastVisibleMode = this.mode === 'hidden' ? 'detailed' : this.mode;
+    this.visible = this.mode !== 'hidden';
     this.clipboardOpen = false;
     this._buildDom();
+    this.setMode(this.mode, { silent: true });
   }
 
   _buildDom() {
     this.container.innerHTML = `
-      <div class="cs-hud-card hud" data-testid="stats-hud">
+      <div class="cs-hud-card hud" data-testid="stats-hud" data-hud-mode="detailed">
         <div class="cs-hud-row cs-hud-top">
           <span class="cs-badge" data-testid="hud-transport">--</span>
           <span class="cs-hud-metric" data-testid="hud-res">--x--</span>
           <span class="cs-hud-metric" data-testid="hud-fps">0.0 fps</span>
           <span class="cs-hud-metric" data-testid="hud-mbps">0.00 Mbps</span>
           <span class="cs-hud-metric" data-testid="hud-e2e">E2E -- ms</span>
+          <span class="cs-hud-metric cs-hud-fec" data-testid="hud-fec">FEC +0</span>
+          <button type="button" class="cs-btn cs-hud-mode-btn" data-testid="btn-hud-mode" title="Toggle Mini / Detailed HUD">Mini</button>
         </div>
         <div class="cs-hud-row cs-hud-stages" data-testid="hud-stages">
           <span>S1 <b data-field="s1">--</b></span>
@@ -44,9 +52,10 @@ export class StatsHud {
           <span>S4 <b data-field="s4">--</b></span>
           <span>RTT <b data-field="rtt">--</b></span>
           <span>Clk <b data-field="clk">--</b></span>
+          <span>FEC <b data-field="fec">0</b></span>
           <span>Dec <b data-field="codec" data-testid="decoder-mode">--</b></span>
         </div>
-        <div class="cs-hud-row cs-hud-controls">
+        <div class="cs-hud-row cs-hud-controls" data-testid="hud-controls">
           <label class="cs-ctl">Preset
             <select data-testid="preset-select"></select>
           </label>
@@ -77,12 +86,17 @@ export class StatsHud {
       fps: this.container.querySelector('[data-testid="hud-fps"]'),
       mbps: this.container.querySelector('[data-testid="hud-mbps"]'),
       e2e: this.container.querySelector('[data-testid="hud-e2e"]'),
+      fecTop: this.container.querySelector('[data-testid="hud-fec"]'),
+      btnHudMode: this.container.querySelector('[data-testid="btn-hud-mode"]'),
+      stagesRow: this.container.querySelector('[data-testid="hud-stages"]'),
+      controlsRow: this.container.querySelector('[data-testid="hud-controls"]'),
       s1: this.container.querySelector('[data-field="s1"]'),
       s2: this.container.querySelector('[data-field="s2"]'),
       s3: this.container.querySelector('[data-field="s3"]'),
       s4: this.container.querySelector('[data-field="s4"]'),
       rtt: this.container.querySelector('[data-field="rtt"]'),
       clk: this.container.querySelector('[data-field="clk"]'),
+      fecStage: this.container.querySelector('[data-field="fec"]'),
       codec: this.container.querySelector('[data-field="codec"]'),
       presetSelect: this.container.querySelector('[data-testid="preset-select"]'),
       displaySelect: this.container.querySelector('[data-testid="display-select"]'),
@@ -98,6 +112,9 @@ export class StatsHud {
       clipMsg: this.container.querySelector('[data-testid="clipboard-msg"]'),
     };
 
+    this.el.btnHudMode.addEventListener('click', () => {
+      this.setMode(this.mode === 'mini' ? 'detailed' : 'mini');
+    });
     this.el.presetSelect.addEventListener('change', () => {
       this.callbacks.onPresetChange?.(this.el.presetSelect.value);
     });
@@ -193,20 +210,57 @@ export class StatsHud {
     this.el.statusBanner.dataset.level = level;
   }
 
-  setVisible(vis) {
-    this.visible = Boolean(vis);
+  getMode() {
+    return this.mode;
+  }
+
+  setMode(mode, { silent = false } = {}) {
+    const normalized = ['mini', 'detailed', 'hidden'].includes(mode) ? mode : 'detailed';
+    this.mode = normalized;
+    if (normalized !== 'hidden') {
+      this._lastVisibleMode = normalized;
+    }
+    this.visible = normalized !== 'hidden';
     this.el.card.hidden = !this.visible;
+    this.el.card.dataset.hudMode = normalized;
+    this.el.card.classList.toggle('cs-hud-mini', normalized === 'mini');
+    if (this.el.stagesRow) this.el.stagesRow.hidden = normalized !== 'detailed';
+    if (this.el.controlsRow) this.el.controlsRow.hidden = normalized !== 'detailed';
+    if (normalized !== 'detailed' && this.el.clipDrawer) {
+      this.clipboardOpen = false;
+      this.el.clipDrawer.hidden = true;
+    }
+    if (this.el.btnHudMode) {
+      this.el.btnHudMode.textContent = normalized === 'mini' ? 'Full' : 'Mini';
+    }
+    if (!silent) {
+      this.callbacks.onModeChange?.(normalized);
+    }
+  }
+
+  setVisible(vis) {
+    const v = Boolean(vis);
+    if (!v) {
+      this.setMode('hidden');
+    } else {
+      this.setMode(this._lastVisibleMode || 'detailed');
+    }
   }
 
   updateStats(data) {
     if (!data) return;
     const fmt = (v, digits = 1) => (Number.isFinite(v) ? v.toFixed(digits) : '--');
+    const fecFrames = Number.isFinite(Number(data.fecRecoveredFrames)) ? Math.max(0, Math.trunc(Number(data.fecRecoveredFrames))) : 0;
     this.el.transport.textContent = data.transportLabel || (data.transport || '--').toUpperCase();
     this.el.transport.dataset.mode = String(data.transport || 'wss').toLowerCase();
     this.el.res.textContent = data.width && data.height ? `${data.width}x${data.height}` : '--x--';
     this.el.fps.textContent = `${fmt(data.fps, 1)} fps`;
     this.el.mbps.textContent = `${fmt(data.mbps, 2)} Mbps`;
     this.el.e2e.textContent = `E2E ${fmt(data.e2eMs, 1)} ms`;
+    if (this.el.fecTop) {
+      this.el.fecTop.textContent = `FEC +${fecFrames}`;
+      this.el.fecTop.dataset.active = String(fecFrames > 0);
+    }
 
     this.el.s1.textContent = fmt(data.s1Ms, 1);
     this.el.s2.textContent = fmt(data.s2Ms, 1);
@@ -214,6 +268,9 @@ export class StatsHud {
     this.el.s4.textContent = fmt(data.s4Ms, 1);
     this.el.rtt.textContent = fmt(data.rttMs, 1);
     this.el.clk.textContent = `${fmt(data.clockOffsetMs, 2)}ms`;
+    if (this.el.fecStage) {
+      this.el.fecStage.textContent = String(fecFrames);
+    }
     this.el.codec.textContent =
       data.decoderMode === 'fallback'
         ? 'Fallback (WebCodecs unavailable)'

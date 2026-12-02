@@ -378,8 +378,21 @@ export class HostAgentBridge extends EventEmitter {
     }
     const res = await this.sendCommand('set_preset', cleanOpts);
     const nextStreamOpts = { ...this._lastStreamOptions };
-    for (const key of ['width', 'height', 'fps', 'bitrateKbps', 'codec']) {
-      delete nextStreamOpts[key];
+    const overrideKeys = [
+      'width',
+      'height',
+      'fps',
+      'bitrateKbps',
+      'codec',
+      'rc',
+      'gopSeconds',
+      'nvencPreset',
+      'fecPercent',
+    ];
+    if (cleanOpts.presetId !== undefined) {
+      for (const key of overrideKeys) {
+        delete nextStreamOpts[key];
+      }
     }
     if (res?.preset && typeof res.preset === 'object') {
       if (res.preset.id) nextStreamOpts.presetId = res.preset.id;
@@ -390,6 +403,16 @@ export class HostAgentBridge extends EventEmitter {
         nextStreamOpts.bitrateKbps = res.preset.bitrateKbps ?? cleanOpts.bitrateKbps;
       }
       if (cleanOpts.codec !== undefined) nextStreamOpts.codec = res.preset.codec ?? cleanOpts.codec;
+      if (cleanOpts.rc !== undefined) nextStreamOpts.rc = res.preset.rc ?? cleanOpts.rc;
+      if (cleanOpts.gopSeconds !== undefined) {
+        nextStreamOpts.gopSeconds = res.preset.gopSeconds ?? cleanOpts.gopSeconds;
+      }
+      if (cleanOpts.nvencPreset !== undefined) {
+        nextStreamOpts.nvencPreset = res.preset.nvencPreset ?? cleanOpts.nvencPreset;
+      }
+      if (cleanOpts.fecPercent !== undefined) {
+        nextStreamOpts.fecPercent = res.preset.fecPercent ?? cleanOpts.fecPercent;
+      }
     } else {
       Object.assign(nextStreamOpts, cleanOpts);
     }

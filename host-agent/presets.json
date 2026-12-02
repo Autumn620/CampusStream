@@ -3,6 +3,9 @@
   "maxBitrateKbps": 250000,
   "minBitrateKbps": 500,
   "defaultPresetId": "balanced",
+  "defaultGopSeconds": 3,
+  "defaultNvencPreset": "p2",
+  "defaultFecPercent": 15,
   "presets": {
     "smooth": {
       "id": "smooth",
@@ -14,6 +17,9 @@
       "bitrateKbps": 4000,
       "codec": "h264_nvenc",
       "rc": "vbr",
+      "gopSeconds": 3,
+      "nvencPreset": "p2",
+      "fecPercent": 15,
       "native": false
     },
     "balanced": {
@@ -26,6 +32,9 @@
       "bitrateKbps": 12000,
       "codec": "h264_nvenc",
       "rc": "vbr",
+      "gopSeconds": 3,
+      "nvencPreset": "p2",
+      "fecPercent": 15,
       "native": false
     },
     "ultra": {
@@ -35,9 +44,12 @@
       "width": 2560,
       "height": 1440,
       "fps": 60,
-      "bitrateKbps": 18000,
+      "bitrateKbps": 25000,
       "codec": "h264_nvenc",
       "rc": "vbr",
+      "gopSeconds": 3,
+      "nvencPreset": "p2",
+      "fecPercent": 15,
       "native": true
     },
     "max": {
@@ -50,6 +62,9 @@
       "bitrateKbps": 120000,
       "codec": "h264_nvenc",
       "rc": "cbr",
+      "gopSeconds": 3,
+      "nvencPreset": "p2",
+      "fecPercent": 15,
       "native": true,
       "supportedFps": [60, 120]
     }

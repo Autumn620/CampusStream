@@ -8,11 +8,14 @@ A modular, low-latency, high-bandwidth remote desktop system built specifically 
 
 现在已打包完成 **Windows 一体化桌面客户端** 与 **Android 原生 APK**，双击或安装即可直接互控，无需手动开网页或配置浏览器：
 
-1. **Windows 桌面端（主控 / 被控二合一）**
+1. **Windows 桌面端（主控 / 被控二合一，v1.4.0）**
    - 直接运行 **`dist/windows/CampusStream/CampusStream.exe`** 或双击便捷启动脚本 **`dist/windows/启动CampusStream.bat`**。
-   - **「共享本机（被控端）」**：点击启动共享，自动仅绑定物理校园网卡，展示本机 IP、6 位 PIN 码、配对二维码及 `campusrdp://v1/...` 配对链接。
-   - **「连接设备（主控端）」**：支持手动输入对端校园网 IP + PIN 码、粘贴配对链接，或一键连接历史保存设备，在内置桌面窗口中硬件解码与全屏（`F11`）操控，底层强制通过 `IP_UNICAST_IF` 物理网卡直连。
+   - **「共享本机（被控端）」**：点击启动共享，自动仅绑定物理校园网卡，展示本机 IP、6 位 PIN 码、配对二维码及 `campusrdp://v1/...` 配对链接；内建 **Sunshine 风格可折叠高级串流设置**（分辨率档位、30/60/90/120 FPS、4–150 Mbps 码率滑块、H.264/H.265、VBR/CBR、1/3/5s GOP、0%/15%/25% UDP FEC 冗余）并自动本地持久化。
+   - **「连接设备（主控端）」与 UU 风格无遮挡控屏 UI**：支持手动输入对端校园网 IP + PIN 码、粘贴配对链接，或一键连接历史保存设备；内置独立远控窗口采用 **顶部居中自动隐藏半透明拉手药丸**（支持 `Pin` 置顶，不遮挡远程窗口标签栏）+ **右侧滑出控制与设置抽屉**（一键 `F9`/`F11`/`Esc`/`Win`/`Alt+Tab`/`Ctrl+Shift+Esc`/`Ctrl+Alt+Del`、剪贴板、显示器切换、强制 IDR、以及实时生效且持久化的 Moonlight/Sunshine 画质与解码设置）+ **三态 HUD**（`Detailed` / `Mini` 单行 / `Hidden`），底层强制通过 `IP_UNICAST_IF` 物理网卡直连。
    - **「校园网卡隔离状态」**：离线展示已识别的物理校园网卡与被过滤的虚拟/TUN 网卡（如 `Meta` TUN `198.18.0.0/15`、`169.254.0.0/16`），不请求任何公网 IP。
+
+2. **UDP CRCF 交织异或前向纠错（v1.4.0）**
+   - 针对校园 Wi-Fi 突发微丢包，UDP 媒体链路在 `CRCK` 分片基础上新增兼容的 `18` 字节小端 **`CRCF` 交织异或 FEC 校验分片**（支持 `0% / 15% / 25%` 冗余及超短尾分片精确恢复）与帧内平滑发包节流；客户端零等待即时重构丢失分组并在 HUD 中实时显示 `FEC +N` 恢复帧数。
 
 2. **Android 原生客户端（手机 / 平板控 Windows，v1.3.0）**
    - 将 **`dist/android/CampusStream-android.apk`**（包名 `com.campusstream.android`，支持 Android 8.0 / API 26 及以上）拷贝至手机或平板安装。
@@ -159,8 +162,8 @@ Useful host flags:
 |---|---|---|---|---|---|
 | `smooth` | `1280x720` | `30` | `4,000 kbps` (`VBR`, max `6,000`) | `h264_nvenc` (auto `libx264` fallback) | Yes (`< 250 ms`) |
 | `balanced` *(default)* | `1920x1080` | `60` | `12,000 kbps` (`VBR`, max `18,000`) | `h264_nvenc` | Yes (`< 250 ms`) |
-| `ultra` | `2560x1440` (`native`, zero-copy) | `60` | `18,000 kbps` (`VBR`, max `27,000`) | `h264_nvenc` | Yes (`< 250 ms`) |
-| `max` | `2560x1440` (`native`) | `60` / `120` | `120,000 kbps` (`CBR`, configurable `500–250,000 kbps`) | `h264_nvenc` | Yes (`< 250 ms`) |
+| `ultra` | `2560x1440` (`native`, zero-copy) | `60` | `25,000 kbps` (`VBR`, max `37,500`, `GOP 3s`, `FEC 15%`) | `h264_nvenc` / `hevc_nvenc` | Yes (`< 250 ms`) |
+| `max` | `2560x1440` (`native`) | `60` / `120` | `120,000 kbps` (`CBR`, configurable `500–250,000 kbps`) | `h264_nvenc` / `hevc_nvenc` | Yes (`< 250 ms`) |
 
 ---
 

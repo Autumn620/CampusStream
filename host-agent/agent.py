@@ -281,6 +281,10 @@ class HostAgent:
                     fps=req.get("fps"),
                     bitrate_kbps=req.get("bitrateKbps"),
                     codec=req.get("codec"),
+                    rc=req.get("rc"),
+                    gop_seconds=req.get("gopSeconds"),
+                    nvenc_preset=req.get("nvencPreset"),
+                    fec_percent=req.get("fecPercent"),
                     encoder_mode=req.get("encoderMode", "auto"),
                     source=req.get("source", "ddagrab"),
                 )
@@ -306,6 +310,10 @@ class HostAgent:
                 fps=req.get("fps"),
                 bitrate_kbps=req.get("bitrateKbps"),
                 codec=req.get("codec"),
+                rc=req.get("rc"),
+                gop_seconds=req.get("gopSeconds"),
+                nvenc_preset=req.get("nvencPreset"),
+                fec_percent=req.get("fecPercent"),
             )
 
         if cmd == "request_idr":

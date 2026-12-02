@@ -107,9 +107,10 @@
               <span>默认画质档位</span>
               <select id="host-preset" class="input">
                 <option value="smooth">流畅（720p · 30fps · VBR 4Mbps）</option>
-                <option value="balanced">均衡（1080p · 60fps · VBR 12–18Mbps）</option>
-                <option value="ultra" selected>超清原生（原生零拷贝 · 60fps · VBR 18Mbps · 推荐）</option>
+                <option value="balanced">均衡（1080p · 60fps · VBR 12Mbps）</option>
+                <option value="ultra" selected>超清原生（原生零拷贝 · 60fps · VBR 25Mbps · 推荐）</option>
                 <option value="max">极致跑满（原生 · 60fps · CBR 120Mbps）</option>
+                <option value="native">原生自适应（匹配显示器分辨率）</option>
               </select>
             </label>
             <label class="field">
@@ -124,6 +125,78 @@
               <span>允许本机 127.0.0.1 自测</span>
             </label>
           </div>
+
+          <details class="sunshine-accordion" id="host-advanced-details">
+            <summary class="sunshine-summary">
+              <span class="sunshine-summary-title">高级串流参数（帧率 / 码率 / 编码 / GOP / UDP FEC）</span>
+              <span class="sunshine-summary-right">
+                <span class="badge badge-info mono" id="host-settings-summary">60fps · 25 Mbps · H.264 VBR · GOP 3s · FEC 15%</span>
+                <span class="sunshine-chevron">▾</span>
+              </span>
+            </summary>
+
+            <div class="sunshine-panel">
+              <div class="form-grid-4">
+                <label class="field">
+                  <span>帧率上限 (FPS)</span>
+                  <select id="host-fps" class="input">
+                    <option value="30">30 fps</option>
+                    <option value="60" selected>60 fps</option>
+                    <option value="90">90 fps</option>
+                    <option value="120">120 fps</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>视频编码器</span>
+                  <select id="host-codec" class="input">
+                    <option value="h264" selected>H.264 (兼容性最佳)</option>
+                    <option value="hevc">H.265 / HEVC (高画质省流)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>码控模式 (Rate Control)</span>
+                  <select id="host-rc" class="input">
+                    <option value="vbr" selected>VBR (静止画面降流)</option>
+                    <option value="cbr">CBR (恒定低抖动)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>GOP 关键帧间隔</span>
+                  <select id="host-gop" class="input">
+                    <option value="1">1 秒</option>
+                    <option value="3" selected>3 秒 (推荐防Wi-Fi突发)</option>
+                    <option value="5">5 秒</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="sunshine-row-2">
+                <label class="field sunshine-bitrate-field">
+                  <div class="slider-label-row">
+                    <span>目标码率上限（4 – 150 Mbps）</span>
+                    <strong class="mono accent-text" id="host-bitrate-val">25 Mbps</strong>
+                  </div>
+                  <input type="range" id="host-bitrate" class="range-input" min="4" max="150" step="1" value="25" />
+                </label>
+
+                <label class="field">
+                  <span>UDP FEC 抗丢包冗余</span>
+                  <select id="host-fec" class="input">
+                    <option value="0">0% (关闭)</option>
+                    <option value="15" selected>15% (均衡抗丢包)</option>
+                    <option value="25">25% (强抗突发丢包)</option>
+                  </select>
+                </label>
+
+                <div class="field align-end">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-host-reset-settings">恢复推荐默认</button>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="card">

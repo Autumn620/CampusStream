@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { performance } from 'node:perf_hooks';
 import {
   classifyIpv4Address,
   createPinnedUdpSocket,
@@ -6,6 +7,7 @@ import {
   getBestRoute,
 } from '../network/index.js';
 import {
+  buildCrcfParityShards,
   decodeUdpHello,
   decodeUdpKeepalive,
   decodeUdpInput,
@@ -16,6 +18,15 @@ import {
 
 const CRDP_PREFIX = Buffer.from('CRDP', 'ascii');
 
+export function normalizeFecPercent(value, fallback = 15) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') {
+    return fallback;
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(30, Math.round(n)));
+}
+
 export class UdpMediaServer extends EventEmitter {
   constructor({
     nics = [],
@@ -24,7 +35,9 @@ export class UdpMediaServer extends EventEmitter {
     proxyGuard = null,
     allowLoopback = false,
     udpTimeoutMs = 15_000,
-    paceEveryDatagrams = 12,
+    paceEveryDatagrams = 16,
+    maxBurstPaceMs = 3,
+    defaultFecPercent = 15,
   } = {}) {
     super();
     this.nics = nics;
@@ -33,21 +46,78 @@ export class UdpMediaServer extends EventEmitter {
     this.proxyGuard = proxyGuard;
     this.allowLoopback = Boolean(allowLoopback);
     this.udpTimeoutMs = Math.max(1000, Number(udpTimeoutMs) || 15_000);
-    this.paceEveryDatagrams = Math.max(1, Number(paceEveryDatagrams) || 12);
+    this.paceEveryDatagrams = Math.max(1, Number(paceEveryDatagrams) || 16);
+    this.maxBurstPaceMs = Math.max(0, Math.min(10, Number(maxBurstPaceMs) || 3));
+    this.defaultFecPercent = normalizeFecPercent(defaultFecPercent, 15);
 
     this._sockets = [];
     this._unsubProbes = [];
     this._peers = new Map();
+    this._peerFecOverrides = new Map();
+    this._clientFecReports = new Map();
     this._nextFrameId = 1;
     this._closed = false;
     this.stats = {
       packetsSent: 0,
       datagramsSent: 0,
+      fecShardsSent: 0,
+      fecFramesProtected: 0,
+      fecRecoveredChunks: 0,
+      fecRecoveredFrames: 0,
       udpSendErrors: 0,
       helloReceived: 0,
       keepaliveReceived: 0,
       inputReceived: 0,
     };
+  }
+
+  setDefaultFecPercent(fecPercent) {
+    this.defaultFecPercent = normalizeFecPercent(fecPercent, this.defaultFecPercent);
+    return this.defaultFecPercent;
+  }
+
+  setPeerFecPercent(sessionToken, fecPercent) {
+    const resolved = normalizeFecPercent(fecPercent, this.defaultFecPercent);
+    if (!sessionToken) return resolved;
+    this._peerFecOverrides.set(sessionToken, resolved);
+    const peer = this._peers.get(sessionToken);
+    if (peer) {
+      peer.fecPercent = resolved;
+    }
+    return resolved;
+  }
+
+  recordClientFecRecovery({ sessionToken = 'default', fecRecoveredChunks, fecRecoveredFrames } = {}) {
+    const key = sessionToken || 'default';
+    const prev = this._clientFecReports.get(key) || { chunks: 0, frames: 0 };
+    const nextChunks = Number.isFinite(Number(fecRecoveredChunks))
+      ? Math.max(prev.chunks, Math.max(0, Math.trunc(Number(fecRecoveredChunks))))
+      : prev.chunks;
+    const nextFrames = Number.isFinite(Number(fecRecoveredFrames))
+      ? Math.max(prev.frames, Math.max(0, Math.trunc(Number(fecRecoveredFrames))))
+      : prev.frames;
+    this._clientFecReports.set(key, { chunks: nextChunks, frames: nextFrames });
+
+    let totalChunks = 0;
+    let totalFrames = 0;
+    for (const entry of this._clientFecReports.values()) {
+      totalChunks += entry.chunks;
+      totalFrames += entry.frames;
+    }
+    this.stats.fecRecoveredChunks = totalChunks;
+    this.stats.fecRecoveredFrames = totalFrames;
+  }
+
+  getStats() {
+    return {
+      ...this.stats,
+      defaultFecPercent: this.defaultFecPercent,
+      activePeers: this.getPeers().length,
+    };
+  }
+
+  getTelemetry() {
+    return this.getStats();
   }
 
   get sockets() {
@@ -203,6 +273,7 @@ export class UdpMediaServer extends EventEmitter {
       }
 
       let peer = this._peers.get(hello.sessionToken);
+      const overrideFec = this._peerFecOverrides.get(hello.sessionToken);
       if (!peer) {
         peer = {
           sessionToken: hello.sessionToken,
@@ -214,6 +285,7 @@ export class UdpMediaServer extends EventEmitter {
           hostIfIndex: entry.ifIndex,
           lastSeenMs: Date.now(),
           routeSafety,
+          fecPercent: overrideFec !== undefined ? overrideFec : this.defaultFecPercent,
           _sendChain: Promise.resolve(),
         };
         this._peers.set(hello.sessionToken, peer);
@@ -225,6 +297,9 @@ export class UdpMediaServer extends EventEmitter {
         peer.hostIfIndex = entry.ifIndex;
         peer.lastSeenMs = Date.now();
         peer.routeSafety = routeSafety;
+        if (overrideFec !== undefined) {
+          peer.fecPercent = overrideFec;
+        }
       }
 
       const ack = encodeUdpAck({
@@ -313,6 +388,7 @@ export class UdpMediaServer extends EventEmitter {
 
   removePeerByToken(token) {
     if (!token) return false;
+    this._peerFecOverrides.delete(token);
     return this._peers.delete(token);
   }
 
@@ -327,30 +403,23 @@ export class UdpMediaServer extends EventEmitter {
     }
   }
 
-  sendCrPacketToPeer(peer, crPacket, { isKeyframe = false, isAudio = false } = {}) {
-    if (this._closed || !peer || !peer.sock || !this._isPeerActive(peer)) {
-      if (peer?.sessionToken && !this._isPeerActive(peer)) {
-        this._peers.delete(peer.sessionToken);
-      }
-      return Promise.resolve(0);
+  _sendDatagramsToPeer(peer, dataChunks, parityShards) {
+    const dataCount = dataChunks.length;
+    const datagrams = parityShards.length > 0 ? [...dataChunks, ...parityShards] : dataChunks;
+    this.stats.packetsSent += 1;
+    if (parityShards.length > 0) {
+      this.stats.fecFramesProtected += 1;
     }
 
-    const frameId = (this._nextFrameId++) >>> 0;
-    const chunks = fragmentCrPacketForUdp(crPacket, frameId, {
-      isKeyframe,
-      isAudio,
-      maxDatagramBytes: MAX_UDP_DATAGRAM_BYTES,
-    });
-    this.stats.packetsSent += 1;
-
-    // Fast path for small frames / audio: zero async scheduling overhead
-    if (chunks.length <= this.paceEveryDatagrams) {
+    // Fast path for <=16 datagrams (small deltas / audio): zero async scheduling overhead
+    if (datagrams.length <= this.paceEveryDatagrams) {
       const sendBatch = () => {
         if (this._closed) return 0;
         let sentCount = 0;
-        for (let i = 0; i < chunks.length; i += 1) {
-          if (this._sendDatagramSafe(peer.sock, chunks[i], peer.port, peer.ip)) {
+        for (let i = 0; i < datagrams.length; i += 1) {
+          if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
             sentCount += 1;
+            if (i >= dataCount) this.stats.fecShardsSent += 1;
           }
         }
         return sentCount;
@@ -359,17 +428,36 @@ export class UdpMediaServer extends EventEmitter {
       return peer._sendChain;
     }
 
-    // Burst path for large keyframes (>44KB): micro-pace every 32 datagrams via setImmediate
+    // Smooth burst path (>16 datagrams): spread across up to 3x 1ms setTimeout intervals (<= 3ms cap per frame)
+    const numIntervals = Math.min(3, Math.floor((datagrams.length - 1) / this.paceEveryDatagrams));
+    const numSlices = numIntervals + 1;
+    const sliceSize = Math.ceil(datagrams.length / numSlices);
+
     const sendPaced = async () => {
       if (this._closed) return 0;
+      const frameStartMs = performance.now();
       let sentCount = 0;
-      for (let i = 0; i < chunks.length; i += 1) {
+      for (let s = 0; s < numSlices; s += 1) {
         if (this._closed) break;
-        if (this._sendDatagramSafe(peer.sock, chunks[i], peer.port, peer.ip)) {
-          sentCount += 1;
+        const start = s * sliceSize;
+        const end = Math.min(datagrams.length, start + sliceSize);
+        for (let i = start; i < end; i += 1) {
+          if (this._closed) break;
+          if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
+            sentCount += 1;
+            if (i >= dataCount) this.stats.fecShardsSent += 1;
+          }
         }
-        if ((i + 1) % this.paceEveryDatagrams === 0 && i + 1 < chunks.length) {
-          await new Promise((resolve) => setImmediate(resolve));
+        if (
+          s + 1 < numSlices &&
+          !this._closed &&
+          this.maxBurstPaceMs > 0 &&
+          performance.now() - frameStartMs < this.maxBurstPaceMs
+        ) {
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, 1);
+            if (typeof t.unref === 'function') t.unref();
+          });
         }
       }
       return sentCount;
@@ -379,12 +467,56 @@ export class UdpMediaServer extends EventEmitter {
     return peer._sendChain;
   }
 
-  broadcastCrPacket(crPacket, { isKeyframe = false, isAudio = false } = {}) {
+  sendCrPacketToPeer(peer, crPacket, { isKeyframe = false, isAudio = false, fecPercent } = {}) {
+    if (this._closed || !peer || !peer.sock || !this._isPeerActive(peer)) {
+      if (peer?.sessionToken && !this._isPeerActive(peer)) {
+        this._peers.delete(peer.sessionToken);
+      }
+      return Promise.resolve(0);
+    }
+
+    const frameId = (this._nextFrameId++) >>> 0;
+    const dataChunks = fragmentCrPacketForUdp(crPacket, frameId, {
+      isKeyframe,
+      isAudio,
+      maxDatagramBytes: MAX_UDP_DATAGRAM_BYTES,
+    });
+    const effectiveFec =
+      fecPercent !== undefined
+        ? normalizeFecPercent(fecPercent, this.defaultFecPercent)
+        : (peer.fecPercent ?? this.defaultFecPercent);
+    const parityShards =
+      !isAudio && dataChunks.length >= 2 && effectiveFec > 0
+        ? buildCrcfParityShards(dataChunks, frameId, { fecPercent: effectiveFec })
+        : [];
+    return this._sendDatagramsToPeer(peer, dataChunks, parityShards);
+  }
+
+  broadcastCrPacket(crPacket, { isKeyframe = false, isAudio = false, fecPercent } = {}) {
     const activePeers = this.getPeers();
     if (activePeers.length === 0) return [];
-    return activePeers.map((peer) =>
-      this.sendCrPacketToPeer(peer, crPacket, { isKeyframe, isAudio })
-    );
+    const frameId = (this._nextFrameId++) >>> 0;
+    const dataChunks = fragmentCrPacketForUdp(crPacket, frameId, {
+      isKeyframe,
+      isAudio,
+      maxDatagramBytes: MAX_UDP_DATAGRAM_BYTES,
+    });
+    const shardsByFec = new Map();
+    return activePeers.map((peer) => {
+      const effectiveFec =
+        fecPercent !== undefined
+          ? normalizeFecPercent(fecPercent, this.defaultFecPercent)
+          : (peer.fecPercent ?? this.defaultFecPercent);
+      let parityShards = shardsByFec.get(effectiveFec);
+      if (!parityShards) {
+        parityShards =
+          !isAudio && dataChunks.length >= 2 && effectiveFec > 0
+            ? buildCrcfParityShards(dataChunks, frameId, { fecPercent: effectiveFec })
+            : [];
+        shardsByFec.set(effectiveFec, parityShards);
+      }
+      return this._sendDatagramsToPeer(peer, dataChunks, parityShards);
+    });
   }
 
   async close() {

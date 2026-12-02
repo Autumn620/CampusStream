@@ -29,7 +29,7 @@ import {
   encodeCrAudioPacket,
   presetIdToIndex,
 } from './protocol.js';
-import { UdpMediaServer } from './udp_media.js';
+import { normalizeFecPercent, UdpMediaServer } from './udp_media.js';
 import { WssMediaHub } from './ws_media.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -281,6 +281,15 @@ export function createHostDaemon(options = {}) {
   const audioSource = options.audioSource || 'wasapi';
   const defaultPresetId = options.presetId || 'balanced';
   const defaultCodec = options.codec || undefined;
+  const defaultWidth = options.width !== undefined ? Number(options.width) : undefined;
+  const defaultHeight = options.height !== undefined ? Number(options.height) : undefined;
+  const defaultFps = options.fps !== undefined ? Number(options.fps) : undefined;
+  const defaultBitrateKbps = options.bitrateKbps !== undefined ? Number(options.bitrateKbps) : undefined;
+  const defaultRc = options.rc || undefined;
+  const defaultGopSeconds = options.gopSeconds !== undefined ? Number(options.gopSeconds) : undefined;
+  const defaultNvencPreset = options.nvencPreset || undefined;
+  const defaultFecPercent =
+    options.fecPercent !== undefined ? normalizeFecPercent(options.fecPercent, 15) : undefined;
   const certDir = path.resolve(
     options.certDir || path.join(os.tmpdir(), 'campusstream-certs')
   );
@@ -326,7 +335,17 @@ export function createHostDaemon(options = {}) {
   let displays = [];
   let presets = [];
   let activeDisplayId = options.displayId || null;
-  let activePreset = { id: defaultPresetId, fps: 60, width: 1920, height: 1080, codec: defaultCodec || 'h264' };
+  let activePreset = {
+    id: defaultPresetId,
+    fps: defaultFps || 60,
+    width: defaultWidth || 1920,
+    height: defaultHeight || 1080,
+    codec: defaultCodec || 'h264',
+    rc: defaultRc || 'vbr',
+    gopSeconds: defaultGopSeconds ?? 3,
+    nvencPreset: defaultNvencPreset || 'p2',
+    fecPercent: defaultFecPercent ?? 15,
+  };
   let streaming = false;
   let streamControlChain = Promise.resolve();
   let streamControlDepth = 0;
@@ -429,11 +448,15 @@ export function createHostDaemon(options = {}) {
       const streamOpts = {
         displayId: overrideOpts.displayId ?? activeDisplayId ?? undefined,
         presetId: overrideOpts.presetId ?? activePreset?.id ?? defaultPresetId,
-        width: overrideOpts.width,
-        height: overrideOpts.height,
-        fps: overrideOpts.fps,
-        bitrateKbps: overrideOpts.bitrateKbps,
+        width: overrideOpts.width ?? defaultWidth,
+        height: overrideOpts.height ?? defaultHeight,
+        fps: overrideOpts.fps ?? defaultFps,
+        bitrateKbps: overrideOpts.bitrateKbps ?? defaultBitrateKbps,
         codec: overrideOpts.codec ?? defaultCodec,
+        rc: overrideOpts.rc ?? defaultRc,
+        gopSeconds: overrideOpts.gopSeconds ?? defaultGopSeconds,
+        nvencPreset: overrideOpts.nvencPreset ?? defaultNvencPreset,
+        fecPercent: overrideOpts.fecPercent ?? defaultFecPercent,
         encoderMode,
         source,
         audioEnabled,
@@ -455,6 +478,9 @@ export function createHostDaemon(options = {}) {
       if (res?.video?.preset) {
         activePreset = res.video.preset;
         currentFpsHint = Number(res.video.preset.fps || 60);
+        if (res.video.preset.fecPercent !== undefined && udpServer) {
+          udpServer.setDefaultFecPercent(res.video.preset.fecPercent);
+        }
       }
       if (res?.video?.displayId) {
         activeDisplayId = res.video.displayId;
@@ -506,6 +532,7 @@ export function createHostDaemon(options = {}) {
         streaming,
         activeDisplay: activeDisplayId,
         activePreset,
+        fecPercent: activePreset?.fecPercent ?? udpServer?.defaultFecPercent ?? 15,
         displays,
         presets,
       },
@@ -516,12 +543,36 @@ export function createHostDaemon(options = {}) {
         proxyWarnings: proxyState?.warnings || [],
         firewall: firewallDiag,
         mdnsDiagnostics: mdnsService ? mdnsService.getDiagnostics() : null,
+        udpStats: udpServer ? { ...udpServer.stats } : {},
         rendezvous: {
           enabled: Boolean(rendezvousUrl),
           roomCode: rendezvousInfo?.roomCode || roomCode || null,
         },
       },
     };
+  }
+
+  function buildTelemetryPayload() {
+    const summary = telemetry.getSummary();
+    const wssStats = wssHub ? wssHub.getAggregateStats() : { droppedWss: 0 };
+    const udpStats = udpServer ? { ...udpServer.stats } : {};
+    summary.video.droppedWss = wssStats.droppedWss;
+    summary.video.fecShardsSent = udpStats.fecShardsSent ?? 0;
+    summary.video.fecFramesProtected = udpStats.fecFramesProtected ?? 0;
+    summary.video.fecRecoveredChunks = udpStats.fecRecoveredChunks ?? 0;
+    summary.video.fecRecoveredFrames = udpStats.fecRecoveredFrames ?? 0;
+    summary.sessions = (wssHub ? wssHub.authenticatedClients : []).map((c) => ({
+      clientId: c.session?.clientId || null,
+      remoteIp: c.remoteIp,
+      mediaTransport: c.mediaTransport,
+      mediaFecPercent: c.mediaFecPercent ?? udpServer?.defaultFecPercent ?? 15,
+      stats: c.stats,
+    }));
+    summary.network = {
+      pinnedSockets: udpServer?.getBoundEndpoints() || [],
+      udpStats,
+    };
+    return summary;
   }
 
   async function handleHttpRequest(req, res) {
@@ -625,20 +676,7 @@ export function createHostDaemon(options = {}) {
           sendJson(res, 401, { error: 'ERR_UNAUTHORIZED' });
           return;
         }
-        const summary = telemetry.getSummary();
-        const wssStats = wssHub ? wssHub.getAggregateStats() : { droppedWss: 0 };
-        summary.video.droppedWss = wssStats.droppedWss;
-        summary.sessions = (wssHub ? wssHub.authenticatedClients : []).map((c) => ({
-          clientId: c.session?.clientId || null,
-          remoteIp: c.remoteIp,
-          mediaTransport: c.mediaTransport,
-          stats: c.stats,
-        }));
-        summary.network = {
-          pinnedSockets: udpServer?.getBoundEndpoints() || [],
-          udpStats: udpServer?.stats || {},
-        };
-        sendJson(res, 200, summary);
+        sendJson(res, 200, buildTelemetryPayload());
         return;
       }
       if (req.method === 'POST') {
@@ -650,6 +688,13 @@ export function createHostDaemon(options = {}) {
         try {
           const body = await readJsonBody(req);
           const joined = telemetry.ingestClientReport(body);
+          if (udpServer && (body?.fecRecoveredChunks !== undefined || body?.fecRecoveredFrames !== undefined)) {
+            udpServer.recordClientFecRecovery({
+              sessionToken: authRes.session?.token || 'http',
+              fecRecoveredChunks: body.fecRecoveredChunks,
+              fecRecoveredFrames: body.fecRecoveredFrames,
+            });
+          }
           sendJson(res, 200, { ok: true, joined });
         } catch (err) {
           sendJson(res, err.statusCode || 400, { ok: false, error: err.message });
@@ -750,6 +795,15 @@ export function createHostDaemon(options = {}) {
 
         const requestedTransport = msg.mediaTransport === 'udp' ? 'udp' : 'wss';
         client.markAuthenticated(session, requestedTransport);
+        const rawAuthFec = msg.mediaFecPercent !== undefined ? msg.mediaFecPercent : msg.fecPercent;
+        if (rawAuthFec !== undefined && udpServer) {
+          client.mediaFecPercent = udpServer.setPeerFecPercent(session.token, rawAuthFec);
+        } else {
+          client.mediaFecPercent = activePreset?.fecPercent ?? defaultFecPercent ?? 15;
+          if (udpServer && defaultFecPercent !== undefined) {
+            udpServer.setPeerFecPercent(session.token, client.mediaFecPercent);
+          }
+        }
         agentBridge?.startHeartbeat();
 
         const wasStreaming = streaming;
@@ -782,6 +836,8 @@ export function createHostDaemon(options = {}) {
           udpPort: matchedUdpPort,
           hostUdpPort: matchedUdpPort,
           mediaTransport: client.mediaTransport,
+          mediaFecPercent: client.mediaFecPercent,
+          fecPercent: client.mediaFecPercent,
           displays,
           presets,
           activeDisplay: activeDisplayId,
@@ -810,10 +866,15 @@ export function createHostDaemon(options = {}) {
             port: msg.udpPort || null,
             ip: msg.udpIp || client.remoteIp,
           };
+          const regFec = msg.mediaFecPercent !== undefined ? msg.mediaFecPercent : msg.fecPercent;
+          if (regFec !== undefined && udpServer && client.sessionToken) {
+            client.mediaFecPercent = udpServer.setPeerFecPercent(client.sessionToken, regFec);
+          }
           client.sendJson({
             type: 'udp_register_ack',
             ok: true,
             hostUdpPort: resolveUdpPortForClient(client),
+            mediaFecPercent: client.mediaFecPercent ?? udpServer?.defaultFecPercent ?? 15,
             endpoints: pairingBundle?.endpoints || [],
           });
           return;
@@ -832,6 +893,10 @@ export function createHostDaemon(options = {}) {
               fps: msg.fps,
               bitrateKbps: msg.bitrateKbps,
               codec: msg.codec,
+              rc: msg.rc,
+              gopSeconds: msg.gopSeconds,
+              nvencPreset: msg.nvencPreset,
+              fecPercent: msg.fecPercent,
             });
             if (stopped) return null;
             const swapLatencyMs = Math.round((performance.now() - t0) * 100) / 100;
@@ -849,6 +914,21 @@ export function createHostDaemon(options = {}) {
               if (res.preset.id) {
                 presetFpsMap.set(String(res.preset.id), currentFpsHint);
               }
+            }
+            if (msg.fecPercent !== undefined) {
+              const appliedFec = normalizeFecPercent(
+                res?.preset?.fecPercent ?? msg.fecPercent,
+                udpServer?.defaultFecPercent ?? 15
+              );
+              client.mediaFecPercent = appliedFec;
+              if (udpServer) {
+                udpServer.setDefaultFecPercent(appliedFec);
+                if (client.sessionToken) {
+                  udpServer.setPeerFecPercent(client.sessionToken, appliedFec);
+                }
+              }
+            } else if (res?.preset?.fecPercent !== undefined && udpServer) {
+              udpServer.setDefaultFecPercent(res.preset.fecPercent);
             }
             if (stopOnLastDisconnect && (!wssHub || wssHub.authenticatedClients.length === 0)) {
               return null;
@@ -964,6 +1044,13 @@ export function createHostDaemon(options = {}) {
 
         if (type === 'telemetry_report') {
           telemetry.ingestClientReport(msg);
+          if (udpServer && (msg.fecRecoveredChunks !== undefined || msg.fecRecoveredFrames !== undefined)) {
+            udpServer.recordClientFecRecovery({
+              sessionToken: client.sessionToken,
+              fecRecoveredChunks: msg.fecRecoveredChunks,
+              fecRecoveredFrames: msg.fecRecoveredFrames,
+            });
+          }
           return;
         }
 
@@ -1022,6 +1109,7 @@ export function createHostDaemon(options = {}) {
       authManager,
       proxyGuard,
       allowLoopback,
+      defaultFecPercent: defaultFecPercent ?? 15,
     });
     await udpServer.start();
 
@@ -1250,8 +1338,22 @@ export function createHostDaemon(options = {}) {
     }
     const foundPreset = presets.find((p) => p.id === defaultPresetId);
     if (foundPreset) {
-      activePreset = { ...foundPreset, codec: defaultCodec || foundPreset.codec };
-      currentFpsHint = Number(foundPreset.fps || 60);
+      activePreset = {
+        ...foundPreset,
+        ...(defaultWidth !== undefined ? { width: defaultWidth } : {}),
+        ...(defaultHeight !== undefined ? { height: defaultHeight } : {}),
+        ...(defaultFps !== undefined ? { fps: defaultFps } : {}),
+        ...(defaultBitrateKbps !== undefined ? { bitrateKbps: defaultBitrateKbps } : {}),
+        codec: defaultCodec || foundPreset.codec,
+        rc: defaultRc || foundPreset.rc || 'vbr',
+        gopSeconds: defaultGopSeconds ?? foundPreset.gopSeconds ?? 3,
+        nvencPreset: defaultNvencPreset || foundPreset.nvencPreset || 'p2',
+        fecPercent: defaultFecPercent ?? foundPreset.fecPercent ?? 15,
+      };
+      currentFpsHint = Number(activePreset.fps || 60);
+      if (udpServer && activePreset.fecPercent !== undefined) {
+        udpServer.setDefaultFecPercent(activePreset.fecPercent);
+      }
     }
 
     const primaryHttpsPort = boundHttpsEndpoints[0].httpsPort;
@@ -1417,7 +1519,7 @@ export function createHostDaemon(options = {}) {
     ensureStreaming,
     getConnectionInfo,
     getStatus: buildStatusPayload,
-    getTelemetry: () => telemetry.getSummary(),
+    getTelemetry: buildTelemetryPayload,
     getAuthManager: () => authManager,
   };
 }
@@ -1476,6 +1578,14 @@ function parseCliArgs(argv) {
     else if (arg === '--audio-source') opts.audioSource = nextEnum(arg, ['wasapi', 'synthetic', 'off', 'none']);
     else if (arg === '--codec') opts.codec = nextEnum(arg, ['h264', 'hevc', 'h264_nvenc', 'hevc_nvenc', 'libx264']);
     else if (arg === '--preset') opts.presetId = nextEnum(arg, ['smooth', 'balanced', 'ultra', 'max', 'custom']);
+    else if (arg === '--width') opts.width = nextInt(arg, 128, 7680);
+    else if (arg === '--height') opts.height = nextInt(arg, 128, 4320);
+    else if (arg === '--fps') opts.fps = nextInt(arg, 10, 240);
+    else if (arg === '--bitrate-kbps') opts.bitrateKbps = nextInt(arg, 500, 250000);
+    else if (arg === '--rc') opts.rc = nextEnum(arg, ['vbr', 'cbr']);
+    else if (arg === '--gop-seconds') opts.gopSeconds = nextInt(arg, 1, 5);
+    else if (arg === '--nvenc-preset') opts.nvencPreset = nextEnum(arg, ['p1', 'p2', 'p3', 'p4']);
+    else if (arg === '--fec-percent') opts.fecPercent = nextInt(arg, 0, 30);
     else if (arg === '--cert-dir') opts.certDir = next(arg);
     else if (arg === '--rendezvous-url') opts.rendezvousUrl = next(arg);
     else if (arg === '--room-code') {

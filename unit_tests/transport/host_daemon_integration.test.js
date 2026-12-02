@@ -100,6 +100,16 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       assert.ok(authOk.sessionToken);
       assert.ok(authOk.displays.length >= 1);
       assert.ok(authOk.presets.length >= 4);
+      assert.equal(authOk.activePreset.gopSeconds, 3);
+      assert.equal(authOk.activePreset.rc, 'vbr');
+      assert.equal(authOk.activePreset.nvencPreset, 'p2');
+      assert.equal(authOk.activePreset.fecPercent, 15);
+      const ultraPreset = authOk.presets.find((p) => p.id === 'ultra');
+      assert.equal(ultraPreset?.bitrateKbps, 25000);
+      assert.equal(ultraPreset?.gopSeconds, 3);
+      assert.equal(ultraPreset?.rc, 'vbr');
+      assert.equal(ultraPreset?.nvencPreset, 'p2');
+      assert.equal(ultraPreset?.fecPercent, 15);
 
       const clockEst = await client.calibrateClock(5);
       assert.equal(clockEst.sampleCount, 5);
@@ -132,10 +142,20 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       assert.equal(smoothFrames[0].height, 720);
       assert.equal(smoothFrames[0].presetId, 'smooth');
 
-      // 3. Live set_preset -> balanced (1920x1080) without disconnect
+      // 3. Live set_preset -> balanced (1920x1080) with dynamic rc/gopSeconds/nvencPreset/fecPercent without disconnect
       currentBucket = balancedFrames;
-      const presetRes = await client.setPreset({ presetId: 'balanced' });
+      const presetRes = await client.setPreset({
+        presetId: 'balanced',
+        rc: 'cbr',
+        gopSeconds: 4,
+        nvencPreset: 'p3',
+        fecPercent: 25,
+      });
       assert.equal(presetRes.ok, true);
+      assert.equal(presetRes.preset.rc, 'cbr');
+      assert.equal(presetRes.preset.gopSeconds, 4);
+      assert.equal(presetRes.preset.nvencPreset, 'p3');
+      assert.equal(presetRes.preset.fecPercent, 25);
 
       await new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error('Timeout waiting for balanced frames')), 8000);
@@ -148,6 +168,13 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
         }, 50);
       });
 
+      const statusAfterPreset = daemon.getStatus();
+      assert.equal(statusAfterPreset.transport.activePreset.rc, 'cbr');
+      assert.equal(statusAfterPreset.transport.activePreset.gopSeconds, 4);
+      assert.equal(statusAfterPreset.transport.activePreset.nvencPreset, 'p3');
+      assert.equal(statusAfterPreset.transport.activePreset.fecPercent, 25);
+      assert.equal(statusAfterPreset.transport.fecPercent, 25);
+
       // 4. request_idr & zero-delta input_mouse & /api/telemetry
       const idrRes = await client.requestIdr();
       assert.equal(idrRes.ok, true);
@@ -159,6 +186,9 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       assert.ok(telemetry.video.framesSent > 0);
       assert.ok(Array.isArray(telemetry.frameTimings));
       assert.ok(telemetry.frameTimings.length > 0);
+      assert.ok(telemetry.network.udpStats.fecShardsSent > 0);
+      assert.ok(telemetry.network.udpStats.fecFramesProtected > 0);
+      assert.equal(daemon.getTelemetry().network.udpStats.fecShardsSent, telemetry.network.udpStats.fecShardsSent);
     } finally {
       if (client) await client.close().catch(() => {});
       await daemon.stop().catch(() => {});

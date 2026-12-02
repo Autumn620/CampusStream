@@ -166,8 +166,12 @@ def build_ffmpeg_command(
 ) -> list[str]:
     """Construct the low-latency FFmpeg command for ddagrab or testpattern -> NUT Annex-B."""
     w, h, fps, kbps = preset.width, preset.height, preset.fps, preset.bitrate_kbps
-    gop = max(30, fps)
+    gop_seconds = max(1, min(5, int(getattr(preset, "gop_seconds", 3) or 3)))
+    gop = max(30, fps * gop_seconds)
     buf_kbps = max(kbps, (kbps * 2) // max(1, fps))
+    nvenc_preset = str(getattr(preset, "nvenc_preset", "p2") or "p2").strip().lower()
+    if nvenc_preset not in ("p1", "p2", "p3", "p4"):
+        nvenc_preset = "p2"
 
     encoder = "libx264" if use_cpu_encoder else preset.codec
     if encoder == "libx264":
@@ -226,7 +230,7 @@ def build_ffmpeg_command(
         cmd.extend([
             "-c:v", encoder,
             "-profile:v", "main" if is_hevc else "high",
-            "-preset", "p2",
+            "-preset", nvenc_preset,
             "-tune", "ull",
             "-zerolatency", "1",
             "-delay:v", "0",
@@ -867,6 +871,10 @@ class VideoCaptureEngine:
         fps: int | None = None,
         bitrate_kbps: int | None = None,
         codec: str | None = None,
+        rc: str | None = None,
+        gop_seconds: int | None = None,
+        nvenc_preset: str | None = None,
+        fec_percent: int | None = None,
         encoder_mode: str = "auto",
         source: str = "ddagrab",
     ) -> dict[str, Any]:
@@ -903,6 +911,10 @@ class VideoCaptureEngine:
             fps=fps,
             bitrate_kbps=bitrate_kbps,
             codec=codec,
+            rc=rc,
+            gop_seconds=gop_seconds,
+            nvenc_preset=nvenc_preset,
+            fec_percent=fec_percent,
             native_rect=disp_rect,
         )
         if mode == "cpu":
@@ -913,6 +925,10 @@ class VideoCaptureEngine:
                 fps=preset.fps,
                 bitrate_kbps=preset.bitrate_kbps,
                 codec="libx264",
+                rc=preset.rc,
+                gop_seconds=preset.gop_seconds,
+                nvenc_preset=preset.nvenc_preset,
+                fec_percent=preset.fec_percent,
                 native_rect=disp_rect,
             )
 
@@ -959,6 +975,10 @@ class VideoCaptureEngine:
         fps: int | None = None,
         bitrate_kbps: int | None = None,
         codec: str | None = None,
+        rc: str | None = None,
+        gop_seconds: int | None = None,
+        nvenc_preset: str | None = None,
+        fec_percent: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if not self._streaming or self._preset is None:
@@ -971,17 +991,61 @@ class VideoCaptureEngine:
                     "preset": self._preset.to_dict(),
                 }
             cur = self._preset
+            keep_current = preset_id is None
             pid = preset_id or cur.id
             native_rect = {"width": self._src_width, "height": self._src_height}
+            resolved_codec = (
+                "libx264"
+                if self._use_cpu_active
+                else (codec if codec is not None else (cur.codec if keep_current else None))
+            )
             target = resolve_preset(
                 pid,
-                width=width,
-                height=height,
-                fps=fps,
-                bitrate_kbps=bitrate_kbps,
-                codec="libx264" if self._use_cpu_active else codec,
+                width=width if width is not None else (cur.width if keep_current else None),
+                height=height if height is not None else (cur.height if keep_current else None),
+                fps=fps if fps is not None else (cur.fps if keep_current else None),
+                bitrate_kbps=(
+                    bitrate_kbps
+                    if bitrate_kbps is not None
+                    else (cur.bitrate_kbps if keep_current else None)
+                ),
+                codec=resolved_codec,
+                rc=rc if rc is not None else (cur.rc if keep_current else None),
+                gop_seconds=(
+                    gop_seconds
+                    if gop_seconds is not None
+                    else (cur.gop_seconds if keep_current else None)
+                ),
+                nvenc_preset=(
+                    nvenc_preset
+                    if nvenc_preset is not None
+                    else (cur.nvenc_preset if keep_current else None)
+                ),
+                fec_percent=(
+                    fec_percent
+                    if fec_percent is not None
+                    else (cur.fec_percent if keep_current else None)
+                ),
                 native_rect=native_rect,
             )
+            encoder_unchanged = (
+                target.id == cur.id
+                and target.width == cur.width
+                and target.height == cur.height
+                and target.fps == cur.fps
+                and target.bitrate_kbps == cur.bitrate_kbps
+                and target.codec == cur.codec
+                and target.rc == cur.rc
+                and target.gop_seconds == cur.gop_seconds
+                and target.nvenc_preset == cur.nvenc_preset
+            )
+            if encoder_unchanged and target.fec_percent != cur.fec_percent:
+                self._preset = target
+                return {
+                    "ok": True,
+                    "preset": target.to_dict(),
+                    "swapLatencyMs": 0.0,
+                }
         return self._perform_overlapped_swap(target)
 
     def request_idr(self) -> dict[str, Any]:

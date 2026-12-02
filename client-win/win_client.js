@@ -353,6 +353,10 @@ export function createWinClient(options = {}) {
 
   let nicSelector = options.nic ?? 'auto';
   let transportPref = options.transport ?? 'auto'; // 'auto' | 'udp' | 'wss'
+  let fecPercent =
+    options.fecPercent !== undefined && Number.isFinite(Number(options.fecPercent))
+      ? Math.max(0, Math.min(30, Number(options.fecPercent)))
+      : 15;
   let caPem = options.caFile ? fs.readFileSync(options.caFile, 'utf8') : (options.caPem || null);
 
   let httpServer = null;
@@ -398,6 +402,8 @@ export function createWinClient(options = {}) {
     udpFrames: 0,
     wssFrames: 0,
     udpDrops: 0,
+    fecRecoveredChunks: 0,
+    fecRecoveredFrames: 0,
     bridgeDroppedDelta: 0,
     udpAudioFrames: 0,
     wssAudioFrames: 0,
@@ -720,6 +726,7 @@ export function createWinClient(options = {}) {
             clientType: 'win',
             clientName: os.hostname(),
             mediaTransport,
+            mediaFecPercent: fecPercent,
           })
         );
       };
@@ -822,6 +829,9 @@ export function createWinClient(options = {}) {
 
       if (msg.type === 'preset_changed' && msg.preset && authOkPayload) {
         authOkPayload.activePreset = msg.preset;
+        if (Number.isFinite(Number(msg.preset.fecPercent))) {
+          fecPercent = Math.max(0, Math.min(30, Number(msg.preset.fecPercent)));
+        }
       } else if (msg.type === 'display_changed' && authOkPayload) {
         authOkPayload.activeDisplay = msg.displayId || authOkPayload.activeDisplay;
         if (msg.preset) authOkPayload.activePreset = msg.preset;
@@ -963,11 +973,15 @@ export function createWinClient(options = {}) {
     const hadActiveSession = connected || Boolean(remoteWs);
     const prevNicSelector = nicSelector;
     const prevTransportPref = transportPref;
+    const prevFecPercent = fecPercent;
 
     const runConnect = async () => {
       try {
         if (cfg.nic !== undefined) nicSelector = cfg.nic;
         if (cfg.transport !== undefined) transportPref = cfg.transport;
+        if (cfg.fecPercent !== undefined && Number.isFinite(Number(cfg.fecPercent))) {
+          fecPercent = Math.max(0, Math.min(30, Number(cfg.fecPercent)));
+        }
         await disconnectRemote();
         if (stopping) throw makeStoppedError();
 
@@ -1156,7 +1170,15 @@ export function createWinClient(options = {}) {
             });
             sock.on('message', (buf, rinfo) => {
               if (!reassembler) return;
+              const prevFecFrames = reassembler.stats?.fecRecoveredFrames || 0;
               const res = reassembler.pushDatagram(buf, `${rinfo.address}:${rinfo.port}`);
+              if (reassembler.stats) {
+                stats.fecRecoveredChunks = reassembler.stats.fecRecoveredChunks || 0;
+                stats.fecRecoveredFrames = reassembler.stats.fecRecoveredFrames || 0;
+                if (stats.fecRecoveredFrames !== prevFecFrames) {
+                  forwardControlToLocalBrowsers({ type: 'bridge_stats', stats: { ...stats } });
+                }
+              }
               if (res?.complete && res.rawPacket) {
                 if (res.packet?.kind === 'video') stats.udpFrames += 1;
                 else stats.udpAudioFrames += 1;
@@ -1255,6 +1277,7 @@ export function createWinClient(options = {}) {
         lastError = err.message || String(err);
         nicSelector = prevNicSelector;
         transportPref = prevTransportPref;
+        fecPercent = prevFecPercent;
         await disconnectRemote().catch(() => {});
         if (hadActiveSession && !stopping) {
           forwardControlToLocalBrowsers({
@@ -1441,6 +1464,10 @@ export function createWinClient(options = {}) {
         }
       }
 
+      if (msg.type === 'set_preset' && msg.fecPercent !== undefined && Number.isFinite(Number(msg.fecPercent))) {
+        fecPercent = Math.max(0, Math.min(30, Number(msg.fecPercent)));
+      }
+
       if (remoteWs && remoteWs.readyState === WebSocket.OPEN) {
         remoteWs.send(JSON.stringify(msg));
       }
@@ -1553,7 +1580,17 @@ export function createWinClient(options = {}) {
             err.code = 'ERR_NO_CONNECT_CONFIG';
             throw err;
           }
-          const status = await connect({ ...currentConnectConfig, nic: nicSelector });
+          const body = await readJsonBody(req);
+          const nextCfg = { ...currentConnectConfig, nic: nicSelector };
+          if (isPlainObject(body)) {
+            if (typeof body.transport === 'string' && ['auto', 'udp', 'wss'].includes(body.transport)) {
+              nextCfg.transport = body.transport;
+            }
+            if (body.fecPercent !== undefined && Number.isFinite(Number(body.fecPercent))) {
+              nextCfg.fecPercent = Math.max(0, Math.min(30, Number(body.fecPercent)));
+            }
+          }
+          const status = await connect(nextCfg);
           sendJson(res, 200, status);
           return;
         }

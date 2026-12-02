@@ -96,6 +96,42 @@ class ViewportTransform(
         clamp()
     }
 
+    fun setZoomAroundPoint(targetZoom: Float, focusX: Float, focusY: Float) {
+        val clampedTarget = targetZoom.coerceIn(minZoom, maxZoom)
+        if (clampedTarget <= 1.01f) {
+            reset()
+            return
+        }
+        val factor = clampedTarget / zoomScale.coerceAtLeast(0.01f)
+        zoomAndPan(scaleFactor = factor, focusX = focusX, focusY = focusY)
+    }
+
+    fun panToKeepPointVisible(xNorm: Float, yNorm: Float, marginRatio: Float = 0.08f): Boolean {
+        if (!isZoomed) return false
+        val cw = viewWidth.coerceAtLeast(1).toFloat()
+        val ch = viewHeight.coerceAtLeast(1).toFloat()
+        val (vx, vy) = mapNormToView(xNorm, yNorm)
+        val marginX = cw * marginRatio.coerceIn(0f, 0.3f)
+        val marginY = ch * marginRatio.coerceIn(0f, 0.3f)
+        val shiftX = when {
+            vx < marginX -> marginX - vx
+            vx > cw - marginX -> (cw - marginX) - vx
+            else -> 0f
+        }
+        val shiftY = when {
+            vy < marginY -> marginY - vy
+            vy > ch - marginY -> (ch - marginY) - vy
+            else -> 0f
+        }
+        if (shiftX == 0f && shiftY == 0f) return false
+        val oldPanX = panX
+        val oldPanY = panY
+        panX += shiftX
+        panY += shiftY
+        clamp()
+        return panX != oldPanX || panY != oldPanY
+    }
+
     fun snapIfNearOne() {
         if (zoomScale < 1.04f) {
             reset()

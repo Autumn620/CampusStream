@@ -12,8 +12,23 @@ class TouchInputHandler(
     private val onViewportChanged: () -> Unit = {},
     private val onCursorChanged: (xNorm: Float, yNorm: Float, leftHeld: Boolean) -> Unit = { _, _, _ -> },
     private val onCursorClick: (isRight: Boolean) -> Unit = {},
+    private val onKeyEvent: (scancode: Int, vk: Int, extended: Boolean, down: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onModifiersChanged: (Set<StickyModifier>) -> Unit = {},
 ) {
     enum class Mode { VIRTUAL_MOUSE, DIRECT, TRACKPAD }
+
+    enum class StickyModifier(
+        val scancode: Int,
+        val vk: Int,
+        val extended: Boolean,
+        val label: String,
+    ) {
+        CTRL(0x1D, 0xA2, false, "Ctrl"),
+        ALT(0x38, 0xA4, false, "Alt"),
+        SHIFT(0x2A, 0xA0, false, "Shift"),
+        WIN(0x5B, 0x5B, true, "Win"),
+    }
+
     private enum class TwoFingerMode { UNDECIDED, ZOOM_PAN, SCROLL }
 
     val viewport = ViewportTransform()
@@ -22,6 +37,81 @@ class TouchInputHandler(
             field = value
             releaseAllVirtualButtons()
         }
+
+    var mouseSensitivity: Float = 1.0f
+        set(value) {
+            field = value.coerceIn(0.5f, 2.5f)
+        }
+
+    var scrollSensitivity: Float = 1.0f
+        set(value) {
+            field = value.coerceIn(0.5f, 2.5f)
+        }
+
+    private val stickyModifiers = LinkedHashSet<StickyModifier>()
+
+    val activeModifiers: Set<StickyModifier>
+        get() = stickyModifiers.toSet()
+
+    fun isModifierActive(modifier: StickyModifier): Boolean = stickyModifiers.contains(modifier)
+
+    fun toggleStickyModifier(modifier: StickyModifier): Boolean {
+        val next = !stickyModifiers.contains(modifier)
+        setStickyModifier(modifier, next)
+        return next
+    }
+
+    fun setStickyModifier(modifier: StickyModifier, active: Boolean) {
+        val changed = if (active) stickyModifiers.add(modifier) else stickyModifiers.remove(modifier)
+        if (changed) {
+            onKeyEvent(modifier.scancode, modifier.vk, modifier.extended, active)
+            onModifiersChanged(stickyModifiers.toSet())
+        }
+    }
+
+    fun reassertStickyModifiers() {
+        for (mod in stickyModifiers) {
+            onKeyEvent(mod.scancode, mod.vk, mod.extended, true)
+        }
+    }
+
+    fun clearStickyModifiers() {
+        if (stickyModifiers.isEmpty()) return
+        val snapshot = stickyModifiers.toList().asReversed()
+        stickyModifiers.clear()
+        for (mod in snapshot) {
+            onKeyEvent(mod.scancode, mod.vk, mod.extended, false)
+        }
+        onModifiersChanged(emptySet())
+    }
+
+    fun tapKeyRespectingModifiers(scancode: Int, vk: Int, extended: Boolean) {
+        val matchingMod = StickyModifier.entries.firstOrNull { it.scancode == scancode && it.extended == extended }
+        if (matchingMod != null && stickyModifiers.contains(matchingMod)) {
+            setStickyModifier(matchingMod, false)
+            return
+        }
+        onKeyEvent(scancode, vk, extended, true)
+        onKeyEvent(scancode, vk, extended, false)
+    }
+
+    fun sendKeyComboRespectingModifiers(keys: List<Triple<Int, Int, Boolean>>) {
+        val pressedLocally = ArrayList<Triple<Int, Int, Boolean>>(keys.size)
+        for (k in keys) {
+            val heldBySticky = stickyModifiers.any { it.scancode == k.first && it.extended == k.third }
+            if (!heldBySticky) {
+                onKeyEvent(k.first, k.second, k.third, true)
+                pressedLocally.add(k)
+            }
+        }
+        for (k in pressedLocally.asReversed()) {
+            onKeyEvent(k.first, k.second, k.third, false)
+        }
+    }
+
+    fun computeWheelDelta(pixelDeltaY: Float, baseScale: Float = 3.2f): Int {
+        return (pixelDeltaY * baseScale * scrollSensitivity).roundToInt()
+    }
 
     var cursorXNorm: Float = 0.5f
         private set
@@ -80,8 +170,8 @@ class TouchInputHandler(
         }
         val sw = viewport.scaledWidth.coerceAtLeast(1f)
         val sh = viewport.scaledHeight.coerceAtLeast(1f)
-        cursorXNorm = (cursorXNorm + (dx * accel) / sw).coerceIn(0f, 1f)
-        cursorYNorm = (cursorYNorm + (dy * accel) / sh).coerceIn(0f, 1f)
+        cursorXNorm = (cursorXNorm + (dx * accel * mouseSensitivity) / sw).coerceIn(0f, 1f)
+        cursorYNorm = (cursorYNorm + (dy * accel * mouseSensitivity) / sh).coerceIn(0f, 1f)
         onCursorChanged(cursorXNorm, cursorYNorm, virtualLeftPressed || dragLocked)
         return cursorXNorm to cursorYNorm
     }
@@ -231,7 +321,7 @@ class TouchInputHandler(
                             val dy = my - lastScrollY
                             if (abs(dy) >= 6f) {
                                 twoFingerActionHandled = true
-                                val wheel = (dy * 3.5f).roundToInt()
+                                val wheel = computeWheelDelta(dy, baseScale = 3.5f)
                                 if (wheel != 0) {
                                     sendWheel(wheel)
                                 }
@@ -277,7 +367,7 @@ class TouchInputHandler(
                     }
 
                     Mode.TRACKPAD -> {
-                        val gain = 1.6f
+                        val gain = 1.6f * mouseSensitivity
                         val rdx = (dx * gain).roundToInt()
                         val rdy = (dy * gain).roundToInt()
                         if (rdx != 0 || rdy != 0) {

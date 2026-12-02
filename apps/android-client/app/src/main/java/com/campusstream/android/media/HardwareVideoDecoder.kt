@@ -24,13 +24,14 @@ class HardwareVideoDecoder(
     private val onNeedIdr: () -> Unit,
     private val onVideoSizeChanged: (width: Int, height: Int) -> Unit,
     private val onContinuityBreak: (() -> Unit)? = null,
+    private val onFrameRendered: ((renderTimeNs: Long) -> Unit)? = null,
 ) {
     private val alive = AtomicBoolean(true)
     private val continuityGuard = FrameContinuityGuard()
     private val decodedWindowCounter = AtomicInteger(0)
     private val presentedWindowCounter = AtomicInteger(0)
     private val totalRenderedCounter = AtomicLong(0L)
-    private val framePacer = FramePacer(maxQueueDepth = 2)
+    private val framePacer = FramePacer(mode = PacingMode.SMOOTH)
 
     @Volatile
     var currentCodec: String = "h264"
@@ -38,6 +39,10 @@ class HardwareVideoDecoder(
 
     @Volatile
     var pacingEnabled: Boolean = true
+        private set
+
+    @Volatile
+    var pacingMode: PacingMode = PacingMode.SMOOTH
         private set
 
     private val codecThread = HandlerThread("CampusVideoCodec", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
@@ -88,6 +93,22 @@ class HardwareVideoDecoder(
     fun consumeDecodedFrames(): Int = decodedWindowCounter.getAndSet(0)
 
     fun consumeRenderedFrames(): Int = presentedWindowCounter.getAndSet(0)
+
+    fun setPacingMode(mode: PacingMode) {
+        pacingMode = mode
+        if (!alive.get()) return
+        codecHandler.post {
+            if (!alive.get()) return@post
+            framePacer.setMode(mode)
+            val mc = codec
+            if (mc != null) {
+                framePacer.trimToMaxDepth { idx -> releaseBufferNow(mc, idx, render = false) }
+            }
+            if (framePacer.pacingEnabled && mc != null && surface != null) {
+                ensureVsyncScheduled()
+            }
+        }
+    }
 
     fun setPacingEnabled(enabled: Boolean) {
         pacingEnabled = enabled
@@ -450,6 +471,19 @@ class HardwareVideoDecoder(
                 codecHandler,
             )
             mc.configure(format, targetSurface, null, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && onFrameRendered != null) {
+                try {
+                    mc.setOnFrameRenderedListener(
+                        { cbCodec, _, nanoTime ->
+                            if (!alive.get() || cbCodec !== codec) return@setOnFrameRenderedListener
+                            val tsNs = if (nanoTime > 0L) nanoTime else System.nanoTime()
+                            onFrameRendered.invoke(tsNs)
+                        },
+                        codecHandler,
+                    )
+                } catch (_: Throwable) {
+                }
+            }
             applySurfaceFrameRate(targetSurface, fps)
             codec = mc
             configuredMime = mime

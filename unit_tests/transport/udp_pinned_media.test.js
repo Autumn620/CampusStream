@@ -146,6 +146,19 @@ describe('transport/udp_media (IP_UNICAST_IF=31, CRDP probe echo, CRUH/CRUA, >45
       assert.equal(received[0].seq, 1);
       assert.deepEqual(received[0].payload, bigPayload);
       assert.equal(reassembler.stats.incompleteFramesDropped, 0);
+      assert.ok(server.stats.fecShardsSent >= 6);
+      assert.equal(server.stats.fecFramesProtected, 1);
+
+      // Per-peer fecPercent update & telemetry counters
+      assert.equal(server.setPeerFecPercent(login.sessionToken, 25), 25);
+      server.recordClientFecRecovery({
+        sessionToken: login.sessionToken,
+        fecRecoveredChunks: 3,
+        fecRecoveredFrames: 1,
+      });
+      const tel = server.getTelemetry();
+      assert.equal(tel.fecRecoveredChunks, 3);
+      assert.equal(tel.fecRecoveredFrames, 1);
     } finally {
       await new Promise((r) => clientSock.close(r));
       await server.close();

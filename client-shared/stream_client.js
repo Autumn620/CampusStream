@@ -76,6 +76,8 @@ export class StreamClient {
       framesRendered: 0,
       decodeErrors: 0,
       audioFramesReceived: 0,
+      fecRecoveredFrames: 0,
+      fecRecoveredChunks: 0,
       width: 0,
       height: 0,
       codec: 'h264',
@@ -230,6 +232,8 @@ export class StreamClient {
       framesRendered: 0,
       decodeErrors: 0,
       audioFramesReceived: 0,
+      fecRecoveredFrames: 0,
+      fecRecoveredChunks: 0,
       width: 0,
       height: 0,
       codec: 'h264',
@@ -257,6 +261,8 @@ export class StreamClient {
     clientName = 'CampusStream-Web',
     mediaTransport = 'wss',
     transportLabel = '',
+    fecPercent,
+    mediaFecPercent,
   }) {
     this.disconnect();
     this._resetSessionState();
@@ -314,16 +320,19 @@ export class StreamClient {
       ws.onopen = () => {
         this.connected = true;
         ws.send(JSON.stringify(this.clockSync.createPing()));
-        ws.send(
-          JSON.stringify({
-            type: 'auth',
-            pin: pin || undefined,
-            sessionToken: sessionToken || undefined,
-            clientType,
-            clientName,
-            mediaTransport,
-          })
-        );
+        const resolvedFec = mediaFecPercent ?? fecPercent;
+        const authPayload = {
+          type: 'auth',
+          pin: pin || undefined,
+          sessionToken: sessionToken || undefined,
+          clientType,
+          clientName,
+          mediaTransport,
+        };
+        if (resolvedFec !== undefined && resolvedFec !== null && Number.isFinite(Number(resolvedFec))) {
+          authPayload.mediaFecPercent = Number(resolvedFec);
+        }
+        ws.send(JSON.stringify(authPayload));
       };
 
       ws.onmessage = (ev) => {
@@ -499,6 +508,20 @@ export class StreamClient {
       return;
     }
 
+    if (msg.type === 'bridge_stats' && msg.stats) {
+      const prevFec = this.metrics.fecRecoveredFrames;
+      if (Number.isFinite(msg.stats.fecRecoveredFrames)) {
+        this.metrics.fecRecoveredFrames = msg.stats.fecRecoveredFrames;
+      }
+      if (Number.isFinite(msg.stats.fecRecoveredChunks)) {
+        this.metrics.fecRecoveredChunks = msg.stats.fecRecoveredChunks;
+      }
+      if (this.metrics.fecRecoveredFrames !== prevFec) {
+        this.callbacks.onHudUpdate?.(this.getHudSnapshot());
+      }
+      return;
+    }
+
     if (msg.type === 'status') {
       this._statusLog.push({ ts: Date.now(), ...msg });
       if (this._statusLog.length > 50) this._statusLog.shift();
@@ -536,6 +559,8 @@ export class StreamClient {
             rttUs: Number(est.rttUs),
             fps: this.metrics.fps,
             goodputMbps: this.metrics.mbps,
+            fecRecoveredChunks: this.metrics.fecRecoveredChunks || 0,
+            fecRecoveredFrames: this.metrics.fecRecoveredFrames || 0,
           })
         );
       }
@@ -556,6 +581,27 @@ export class StreamClient {
     const res = await fetch(this.telemetryUrl, { headers });
     if (!res.ok) return;
     const data = await res.json();
+    const prevFecFrames = this.metrics.fecRecoveredFrames;
+    if (data?.bridgeStats) {
+      if (Number.isFinite(data.bridgeStats.fecRecoveredFrames)) {
+        this.metrics.fecRecoveredFrames = data.bridgeStats.fecRecoveredFrames;
+      }
+      if (Number.isFinite(data.bridgeStats.fecRecoveredChunks)) {
+        this.metrics.fecRecoveredChunks = data.bridgeStats.fecRecoveredChunks;
+      }
+    }
+    const udpStats = data?.network?.udpStats;
+    if (udpStats && !data?.bridgeStats) {
+      if (Number.isFinite(udpStats.fecRecoveredFrames)) {
+        this.metrics.fecRecoveredFrames = udpStats.fecRecoveredFrames;
+      }
+      if (Number.isFinite(udpStats.fecRecoveredChunks)) {
+        this.metrics.fecRecoveredChunks = udpStats.fecRecoveredChunks;
+      }
+    }
+    if (this.metrics.fecRecoveredFrames !== prevFecFrames) {
+      this.callbacks.onHudUpdate?.(this.getHudSnapshot());
+    }
     const st = data?.stages;
     if (st) {
       this._hostStages = {
@@ -615,8 +661,31 @@ export class StreamClient {
     });
   }
 
-  setPreset(presetId, extra = {}) {
-    return this._sendRpc({ type: 'set_preset', presetId, ...extra });
+  setPreset(presetOrOptions, extra = {}) {
+    const raw =
+      presetOrOptions && typeof presetOrOptions === 'object' && !Array.isArray(presetOrOptions)
+        ? { ...presetOrOptions, ...extra }
+        : { presetId: presetOrOptions, ...extra };
+    const payload = { type: 'set_preset' };
+    const allowedKeys = [
+      'presetId',
+      'width',
+      'height',
+      'fps',
+      'bitrateKbps',
+      'codec',
+      'rc',
+      'gopSeconds',
+      'nvencPreset',
+      'fecPercent',
+    ];
+    for (const key of allowedKeys) {
+      const val = raw[key];
+      if (val !== undefined && val !== null && val !== '') {
+        payload[key] = val;
+      }
+    }
+    return this._sendRpc(payload);
   }
 
   selectDisplay(displayId) {

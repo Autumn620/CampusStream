@@ -176,4 +176,179 @@ class CrProtocolTest {
         assertEquals(expectedHex, actualHex)
         assertEquals(14, decoded.payload.size)
     }
+
+    @Test
+    fun crcfRecoversSinglePacketLossAndIgnoresTrailingParityShards() {
+        val payload = ByteArray(10_500) { ((it * 13 + 5) and 0xff).toByte() }
+        val cr = CrProtocol.encodeCrVideoPacket(
+            seq = 321L,
+            width = 2560,
+            height = 1440,
+            fps = 60,
+            presetId = "ultra",
+            isKeyframe = true,
+            codec = "h264",
+            payload = payload,
+        )
+        val dataChunks = CrProtocol.fragmentCrPacketForUdp(cr, frameId = 500L, isKeyframe = true)
+        assertTrue(dataChunks.size >= 8)
+        val fecShards = CrProtocol.encodeCrcfShards(dataChunks, frameId = 500L, fecPercent = 15)
+        assertEquals(2, fecShards.size)
+
+        // Verify exact 18-byte LE CRCF header layout
+        val bb0 = ByteBuffer.wrap(fecShards[0]).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals("CRCF", String(fecShards[0], 0, 4, Charsets.US_ASCII))
+        assertEquals(500L, bb0.getInt(4).toLong() and 0xFFFF_FFFFL)
+        assertEquals(0, bb0.getShort(8).toInt() and 0xFFFF)
+        assertEquals(2, bb0.getShort(10).toInt() and 0xFFFF)
+        assertEquals(dataChunks.size, bb0.getShort(12).toInt() and 0xFFFF)
+
+        var now = 1000L
+        val reassembler = UdpFrameReassembler(maxInFlight = 16, ttlMs = 200L, nowMsProvider = { now })
+
+        // Drop chunk 2 (belongs to group 0)
+        for (i in dataChunks.indices) {
+            if (i == 2) continue
+            val r = reassembler.pushDatagram(dataChunks[i])
+            assertNotNull(r)
+            assertEquals(false, r!!.complete)
+        }
+
+        // Feed parity shard 0 -> immediately recovers chunk 2 and completes frame
+        val completed = reassembler.pushDatagram(fecShards[0])
+        assertNotNull(completed)
+        assertTrue(completed!!.complete)
+        val vid = completed.packet as CrPacket.Video
+        assertEquals(321L, vid.seq)
+        assertArrayEquals(payload, vid.payload)
+        assertEquals(1L, reassembler.fecRecoveredChunks)
+        assertEquals(1L, reassembler.fecRecoveredFrames)
+        assertEquals(0L, reassembler.droppedCount)
+
+        // Trailing shard 1 arrives after completion -> must NOT create ghost pending entry or drop
+        val trailing = reassembler.pushDatagram(fecShards[1])
+        assertNotNull(trailing)
+        assertEquals(false, trailing!!.complete)
+        now += 500L
+        reassembler.sweep(now)
+        assertEquals(0L, reassembler.droppedCount)
+    }
+
+    @Test
+    fun crcfRecoversThreePacketConsecutiveBurstLoss() {
+        val payload = ByteArray(16_000) { ((it * 29 + 3) and 0xff).toByte() }
+        val cr = CrProtocol.encodeCrVideoPacket(
+            seq = 888L,
+            width = 1920,
+            height = 1080,
+            fps = 60,
+            presetId = "balanced",
+            isKeyframe = false,
+            codec = "hevc",
+            payload = payload,
+        )
+        val dataChunks = CrProtocol.fragmentCrPacketForUdp(cr, frameId = 701L, isKeyframe = false)
+        assertEquals(12, dataChunks.size)
+        val fecShards = CrProtocol.encodeCrcfShards(dataChunks, frameId = 701L, fecPercent = 25)
+        assertEquals(3, fecShards.size) // ceil(12 * 0.25) = 3 interleaved groups
+
+        val reassembler = UdpFrameReassembler(maxInFlight = 16, ttlMs = 250L)
+
+        // Drop 3 consecutive packets: chunks 3, 4, 5 (one in each of groups 0, 1, 2)
+        val droppedSet = setOf(3, 4, 5)
+        for (i in dataChunks.indices) {
+            if (i in droppedSet) continue
+            val r = reassembler.pushDatagram(dataChunks[i])
+            assertEquals(false, r!!.complete)
+        }
+
+        // Send CRCF shard 2 first, then 0, then 1 (even out of order)
+        assertEquals(false, reassembler.pushDatagram(fecShards[2])!!.complete)
+        assertEquals(false, reassembler.pushDatagram(fecShards[0])!!.complete)
+        val done = reassembler.pushDatagram(fecShards[1])
+        assertNotNull(done)
+        assertTrue(done!!.complete)
+
+        val vid = done.packet as CrPacket.Video
+        assertEquals(888L, vid.seq)
+        assertEquals("hevc", vid.codec)
+        assertArrayEquals(payload, vid.payload)
+        assertEquals(3L, reassembler.fecRecoveredChunks)
+        assertEquals(1L, reassembler.fecRecoveredFrames)
+        assertEquals(0L, reassembler.droppedCount)
+    }
+
+    @Test
+    fun crcfRecoversShortFinalChunkWithExactLengthViaXorChunkLen() {
+        // Choose payload so last chunk is tiny (e.g. 29 bytes vs 1384 bytes for earlier chunks)
+        val crSize = CrConstants.MAX_CHUNK_PAYLOAD * 3 + 29
+        val payloadSize = crSize - CrConstants.CR_HEADER_BYTES
+        val payload = ByteArray(payloadSize) { ((it * 17 + 9) and 0xff).toByte() }
+        val cr = CrProtocol.encodeCrVideoPacket(
+            seq = 999L,
+            width = 1920,
+            height = 1080,
+            fps = 60,
+            presetId = "ultra",
+            isKeyframe = false,
+            codec = "h264",
+            payload = payload,
+        )
+        assertEquals(crSize, cr.size)
+        val dataChunks = CrProtocol.fragmentCrPacketForUdp(cr, frameId = 802L)
+        assertEquals(4, dataChunks.size)
+        assertEquals(29, CrProtocol.decodeCrckChunk(dataChunks.last()).chunkPayloadLen)
+
+        val fecShards = CrProtocol.encodeCrcfShards(dataChunks, frameId = 802L, fecPercent = 25)
+        assertEquals(1, fecShards.size)
+
+        val reassembler = UdpFrameReassembler(maxInFlight = 16, ttlMs = 250L)
+
+        // Even test CRCF shard arriving FIRST before data chunks 0, 1, 2 (chunk 3 lost!)
+        assertEquals(false, reassembler.pushDatagram(fecShards[0])!!.complete)
+        assertEquals(false, reassembler.pushDatagram(dataChunks[0])!!.complete)
+        assertEquals(false, reassembler.pushDatagram(dataChunks[1])!!.complete)
+        val done = reassembler.pushDatagram(dataChunks[2])
+        assertNotNull(done)
+        assertTrue(done!!.complete)
+
+        val vid = done.packet as CrPacket.Video
+        assertEquals(payloadSize, vid.payload.size)
+        assertArrayEquals(payload, vid.payload)
+        assertEquals(1L, reassembler.fecRecoveredChunks)
+        assertEquals(1L, reassembler.fecRecoveredFrames)
+        assertEquals(0L, reassembler.droppedCount)
+    }
+
+    @Test
+    fun decodesAndRecoversNodeGeneratedCrcfCrossWireVector() {
+        val dec = java.util.Base64.getDecoder()
+        val d0 = dec.decode("Q1JDSwkDAAAAAAIAQAABAENSAQEqAAAAgAc4BDwCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=")
+        val f0 = dec.decode("Q1JDRgkDAAAAAAEAAgBAAGQAGQhbW3BaWlraXWJeZlhaWlpaWlpaWlpaWlpaWlpaWlpaWlpaAAAAAFpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==")
+
+        val shard = CrProtocol.decodeCrcfShard(f0)
+        assertEquals(777L, shard.frameId)
+        assertEquals(0, shard.groupIdx)
+        assertEquals(1, shard.numGroups)
+        assertEquals(2, shard.totalDataChunks)
+        assertEquals(64, shard.payloadLen)
+        assertEquals(64 xor 36, shard.xorChunkLen)
+
+        val reassembler = UdpFrameReassembler(maxInFlight = 8, ttlMs = 250L)
+        assertEquals(false, reassembler.pushDatagram(d0)!!.complete)
+        val res = reassembler.pushDatagram(f0)
+        assertNotNull(res)
+        assertTrue(res!!.complete)
+        val vid = res.packet as CrPacket.Video
+        assertEquals(42L, vid.seq)
+        assertEquals(1920, vid.width)
+        assertEquals(1080, vid.height)
+        assertEquals(60, vid.fps)
+        assertEquals("ultra", vid.presetId)
+        assertTrue(vid.isKeyframe)
+        assertArrayEquals(ByteArray(60) { 0x5A.toByte() }, vid.payload)
+        assertEquals(1L, reassembler.fecRecoveredChunks)
+        assertEquals(1L, reassembler.fecRecoveredFrames)
+        assertEquals(0L, reassembler.droppedCount)
+    }
 }

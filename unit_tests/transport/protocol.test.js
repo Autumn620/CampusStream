@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {
   CR_HEADER_BYTES,
   CRCK_HEADER_BYTES,
+  CRCF_HEADER_BYTES,
   MAX_UDP_DATAGRAM_BYTES,
   CRPC_FRAME_RPC_RESPONSE,
   CRPC_FRAME_STATUS_EVENT,
@@ -11,8 +12,11 @@ import {
   CRPC_FRAME_AUDIO_FRAME,
   CrpcStreamParser,
   UdpFrameReassembler,
+  buildCrcfParityShards,
+  computeCrcfGroupCount,
   decodeCrPacket,
   decodeCrckChunk,
+  decodeCrcfShard,
   decodeUdpAck,
   decodeUdpHello,
   decodeUdpInput,
@@ -24,6 +28,7 @@ import {
   encodeUdpInput,
   encodeUdpKeepalive,
   fragmentCrPacketForUdp,
+  isCrcfDatagram,
   packCrpcFrame,
   stampCrSendTime,
 } from '../../transport/protocol.js';
@@ -236,5 +241,161 @@ describe('transport/protocol (40B CR, CRCK UDP chunking, CRUH/CRUA, CRPC)', () =
     );
     assert.equal(inp.sessionToken, 'tok-abc');
     assert.equal(inp.input.dx, 5);
+  });
+
+  it('recovers 1-packet loss via CRCF XOR FEC and verifies exact 18-byte header + stats', () => {
+    const payload = crypto.randomBytes(10 * 1384); // ~10 chunks
+    const crPkt = encodeCrVideoPacket({
+      seq: 201,
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      presetId: 'balanced',
+      isKeyframe: false,
+      codec: 'h264',
+      tCapUs: 10_000n,
+      tEncUs: 12_000n,
+      tSendUs: 12_200n,
+      payload,
+    });
+
+    const dataChunks = fragmentCrPacketForUdp(crPkt, 501, { isKeyframe: false, isAudio: false });
+    const shards = buildCrcfParityShards(dataChunks, 501, { fecPercent: 15 });
+    assert.equal(computeCrcfGroupCount(dataChunks.length, 15), shards.length);
+    assert.equal(shards.length, 2);
+
+    const shard0 = decodeCrcfShard(shards[0]);
+    assert.equal(isCrcfDatagram(shards[0]), true);
+    assert.equal(shards[0].subarray(0, 4).toString('ascii'), 'CRCF');
+    assert.equal(shard0.frameId, 501);
+    assert.equal(shard0.groupIdx, 0);
+    assert.equal(shard0.numGroups, 2);
+    assert.equal(shard0.totalDataChunks, dataChunks.length);
+    assert.equal(shards[0].length, CRCF_HEADER_BYTES + shard0.payloadLen);
+
+    // Drop 1 packet (chunk index 2, group 0)
+    const reassembler = new UdpFrameReassembler({ maxInFlight: 16, ttlMs: 150 });
+    let completed = null;
+    for (let i = 0; i < dataChunks.length; i += 1) {
+      if (i === 2) continue;
+      const r = reassembler.pushDatagram(dataChunks[i], 'peerFec1');
+      assert.equal(r.complete, false);
+    }
+    for (const s of shards) {
+      const r = reassembler.pushDatagram(s, 'peerFec1');
+      if (r?.complete) completed = r;
+    }
+
+    assert.ok(completed && completed.complete);
+    assert.equal(completed.packet.seq, 201);
+    assert.deepEqual(completed.packet.payload, payload);
+    assert.equal(reassembler.stats.fecRecoveredChunks, 1);
+    assert.equal(reassembler.stats.fecRecoveredFrames, 1);
+    assert.equal(reassembler.stats.incompleteFramesDropped, 0);
+
+    // Trailing sweep / keyframe must NOT emit false incomplete drops for completed frame
+    const kf = encodeCrVideoPacket({ seq: 202, width: 1920, height: 1080, fps: 60, isKeyframe: true, payload: Buffer.alloc(64, 1) });
+    reassembler.pushDatagram(kf, 'peerFec1');
+    assert.equal(reassembler.stats.incompleteFramesDropped, 0);
+  });
+
+  it('recovers 3-packet consecutive burst loss with 0ms wait via interleaved CRCF groups', () => {
+    const payload = crypto.randomBytes(20 * 1384 - 40); // 20 CRCK chunks -> numGroups=3 at 15%
+    const crPkt = encodeCrVideoPacket({
+      seq: 301,
+      width: 2560,
+      height: 1440,
+      fps: 60,
+      presetId: 'ultra',
+      isKeyframe: true,
+      codec: 'hevc',
+      tCapUs: 50_000n,
+      tEncUs: 53_000n,
+      tSendUs: 53_500n,
+      payload,
+    });
+
+    const allDatagrams = fragmentCrPacketForUdp(crPkt, 601, {
+      isKeyframe: true,
+      isAudio: false,
+      fecPercent: 15,
+    });
+    const dataChunks = allDatagrams.filter((d) => !isCrcfDatagram(d));
+    const shards = allDatagrams.filter((d) => isCrcfDatagram(d));
+    assert.equal(dataChunks.length, 20);
+    assert.equal(shards.length, 3);
+
+    // Drop 3 consecutive packets: indices 5, 6, 7 (5%3=2, 6%3=0, 7%3=1)
+    const dropped = new Set([5, 6, 7]);
+    const reassembler = new UdpFrameReassembler({ maxInFlight: 16, ttlMs: 150 });
+
+    // Deliver CRCF shards BEFORE missing chunks finish arriving, then remaining CRCK chunks
+    for (const s of shards) {
+      const r = reassembler.pushDatagram(s, 'peerBurst');
+      assert.equal(r.complete, false);
+    }
+    let completed = null;
+    for (let i = 0; i < dataChunks.length; i += 1) {
+      if (dropped.has(i)) continue;
+      const r = reassembler.pushDatagram(dataChunks[i], 'peerBurst');
+      if (r?.complete) completed = r;
+    }
+
+    assert.ok(completed && completed.complete);
+    assert.equal(completed.packet.seq, 301);
+    assert.equal(completed.packet.codec, 'hevc');
+    assert.equal(completed.packet.isKeyframe, true);
+    assert.deepEqual(completed.packet.payload, payload);
+    assert.equal(reassembler.stats.fecRecoveredChunks, 3);
+    assert.equal(reassembler.stats.fecRecoveredFrames, 1);
+    assert.equal(reassembler.stats.incompleteFramesDropped, 0);
+  });
+
+  it('recovers short final CRCK chunk via xorChunkLen and recovers full chunk when short tail survives', () => {
+    // 5 chunks where final chunk is only 17 bytes
+    const totalCrPayloadBytes = 4 * 1384 + 17 - CR_HEADER_BYTES;
+    const payload = crypto.randomBytes(totalCrPayloadBytes);
+    const crPkt = encodeCrVideoPacket({
+      seq: 401,
+      width: 1280,
+      height: 720,
+      fps: 60,
+      presetId: 'smooth',
+      isKeyframe: false,
+      payload,
+    });
+
+    const dataChunks = fragmentCrPacketForUdp(crPkt, 701, { isKeyframe: false, isAudio: false });
+    assert.equal(dataChunks.length, 5);
+    assert.equal(decodeCrckChunk(dataChunks[4]).chunkPayloadLen, 17);
+    const shards = buildCrcfParityShards(dataChunks, 701, { fecPercent: 25 }); // ceil(5*0.25)=2 groups
+    assert.equal(shards.length, 2);
+
+    // Case A: Lose the short final chunk (index 4, group 0)
+    const rA = new UdpFrameReassembler({ maxInFlight: 16, ttlMs: 150 });
+    for (let i = 0; i < 4; i += 1) {
+      assert.equal(rA.pushDatagram(dataChunks[i], 'peerShortA').complete, false);
+    }
+    const resA0 = rA.pushDatagram(shards[0], 'peerShortA');
+    assert.equal(resA0.complete, true);
+    assert.equal(resA0.rawPacket.length, crPkt.length);
+    assert.deepEqual(resA0.packet.payload, payload);
+    assert.equal(rA.stats.fecRecoveredChunks, 1);
+    assert.equal(rA.stats.fecRecoveredFrames, 1);
+    // Late shard 1 after frame completion must not reopen pending frame
+    assert.equal(rA.pushDatagram(shards[1], 'peerShortA').complete, false);
+    assert.equal(rA._pending.size, 0);
+
+    // Case B: Keep short final chunk (index 4), lose full chunk in same group (index 0, group 0)
+    const rB = new UdpFrameReassembler({ maxInFlight: 16, ttlMs: 150 });
+    for (let i = 1; i < 5; i += 1) {
+      assert.equal(rB.pushDatagram(dataChunks[i], 'peerShortB').complete, false);
+    }
+    const resB0 = rB.pushDatagram(shards[0], 'peerShortB');
+    assert.equal(resB0.complete, true);
+    assert.equal(resB0.rawPacket.length, crPkt.length);
+    assert.deepEqual(resB0.packet.payload, payload);
+    assert.equal(rB.stats.fecRecoveredChunks, 1);
+    assert.equal(rB.stats.fecRecoveredFrames, 1);
   });
 });

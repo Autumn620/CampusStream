@@ -306,8 +306,8 @@ export class WssClientSession extends EventEmitter {
 export class WssMediaHub extends EventEmitter {
   constructor({
     authTimeoutMs = 10_000,
-    highWatermarkBytes = 2 * 1024 * 1024,
-    maxVideoQueue = 6,
+    highWatermarkBytes = 4 * 1024 * 1024,
+    maxVideoQueue = 12,
     maxAudioQueue = 5,
     idrCooldownMs = 1200,
     maxPayloadBytes = 4 * 1024 * 1024,
@@ -317,8 +317,8 @@ export class WssMediaHub extends EventEmitter {
   } = {}) {
     super();
     this.authTimeoutMs = authTimeoutMs;
-    this.highWatermarkBytes = highWatermarkBytes;
-    this.maxVideoQueue = Math.max(1, Number(maxVideoQueue) || 6);
+    this.highWatermarkBytes = Math.max(1024, Number(highWatermarkBytes) || 4 * 1024 * 1024);
+    this.maxVideoQueue = Math.max(1, Number(maxVideoQueue) || 12);
     this.maxAudioQueue = maxAudioQueue;
     this.idrCooldownMs = idrCooldownMs;
     this.maxPayloadBytes = Math.max(4096, Number(maxPayloadBytes) || 4 * 1024 * 1024);

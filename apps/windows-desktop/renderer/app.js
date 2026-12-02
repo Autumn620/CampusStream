@@ -21,7 +21,107 @@ const hostNicSel = document.getElementById('host-nic');
 const hostPresetSel = document.getElementById('host-preset');
 const hostAudioSel = document.getElementById('host-audio');
 const hostLoopbackChk = document.getElementById('host-loopback');
+const hostFpsSel = document.getElementById('host-fps');
+const hostCodecSel = document.getElementById('host-codec');
+const hostRcSel = document.getElementById('host-rc');
+const hostGopSel = document.getElementById('host-gop');
+const hostFecSel = document.getElementById('host-fec');
+const hostBitrateInput = document.getElementById('host-bitrate');
+const hostBitrateVal = document.getElementById('host-bitrate-val');
+const hostSettingsSummary = document.getElementById('host-settings-summary');
+const btnHostResetSettings = document.getElementById('btn-host-reset-settings');
 const hostLogsEl = document.getElementById('host-logs');
+
+const HOST_SETTINGS_KEY = 'campusstream.desktop.hostSettings.v1';
+const DEFAULT_HOST_SETTINGS = Object.freeze({
+  nic: 'auto',
+  presetId: 'ultra',
+  audioSource: 'wasapi',
+  allowLoopback: false,
+  fps: 60,
+  bitrateMbps: 25,
+  codec: 'h264',
+  rc: 'vbr',
+  gopSeconds: 3,
+  fecPercent: 15,
+});
+
+const HOST_PRESET_BASELINES = Object.freeze({
+  smooth: { fps: 30, bitrateMbps: 4, rc: 'vbr' },
+  balanced: { fps: 60, bitrateMbps: 12, rc: 'vbr' },
+  ultra: { fps: 60, bitrateMbps: 25, rc: 'vbr' },
+  max: { fps: 60, bitrateMbps: 120, rc: 'cbr' },
+  native: { fps: 60, bitrateMbps: 25, rc: 'vbr' },
+});
+
+function loadHostSettings() {
+  try {
+    const raw = window.localStorage?.getItem(HOST_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_HOST_SETTINGS };
+    const p = JSON.parse(raw);
+    if (!p || typeof p !== 'object') return { ...DEFAULT_HOST_SETTINGS };
+    return {
+      nic: String(p.nic || 'auto'),
+      presetId: ['smooth', 'balanced', 'ultra', 'max', 'native'].includes(p.presetId) ? p.presetId : DEFAULT_HOST_SETTINGS.presetId,
+      audioSource: ['wasapi', 'off'].includes(p.audioSource) ? p.audioSource : DEFAULT_HOST_SETTINGS.audioSource,
+      allowLoopback: Boolean(p.allowLoopback),
+      fps: [30, 60, 90, 120].includes(Number(p.fps)) ? Number(p.fps) : DEFAULT_HOST_SETTINGS.fps,
+      bitrateMbps: Number.isFinite(Number(p.bitrateMbps))
+        ? Math.max(4, Math.min(150, Math.round(Number(p.bitrateMbps))))
+        : DEFAULT_HOST_SETTINGS.bitrateMbps,
+      codec: ['h264', 'hevc'].includes(p.codec) ? p.codec : DEFAULT_HOST_SETTINGS.codec,
+      rc: ['vbr', 'cbr'].includes(p.rc) ? p.rc : DEFAULT_HOST_SETTINGS.rc,
+      gopSeconds: [1, 3, 5].includes(Number(p.gopSeconds)) ? Number(p.gopSeconds) : DEFAULT_HOST_SETTINGS.gopSeconds,
+      fecPercent: [0, 15, 25].includes(Number(p.fecPercent)) ? Number(p.fecPercent) : DEFAULT_HOST_SETTINGS.fecPercent,
+    };
+  } catch {
+    return { ...DEFAULT_HOST_SETTINGS };
+  }
+}
+
+let hostSettings = loadHostSettings();
+
+function saveHostSettings() {
+  try {
+    window.localStorage?.setItem(HOST_SETTINGS_KEY, JSON.stringify(hostSettings));
+  } catch {
+    // ignore
+  }
+}
+
+function updateHostSettingsUi() {
+  if (hostPresetSel) hostPresetSel.value = hostSettings.presetId;
+  if (hostAudioSel) hostAudioSel.value = hostSettings.audioSource;
+  if (hostLoopbackChk) hostLoopbackChk.checked = Boolean(hostSettings.allowLoopback);
+  if (hostFpsSel) hostFpsSel.value = String(hostSettings.fps);
+  if (hostCodecSel) hostCodecSel.value = hostSettings.codec;
+  if (hostRcSel) hostRcSel.value = hostSettings.rc;
+  if (hostGopSel) hostGopSel.value = String(hostSettings.gopSeconds);
+  if (hostFecSel) hostFecSel.value = String(hostSettings.fecPercent);
+  if (hostBitrateInput) hostBitrateInput.value = String(hostSettings.bitrateMbps);
+  if (hostBitrateVal) hostBitrateVal.textContent = `${hostSettings.bitrateMbps} Mbps`;
+  if (hostSettingsSummary) {
+    const codecLabel = hostSettings.codec === 'hevc' ? 'H.265' : 'H.264';
+    hostSettingsSummary.textContent = `${hostSettings.fps}fps · ${hostSettings.bitrateMbps} Mbps · ${codecLabel} ${hostSettings.rc.toUpperCase()} · GOP ${hostSettings.gopSeconds}s · FEC ${hostSettings.fecPercent}%`;
+  }
+}
+
+function syncHostSettingsFromDom() {
+  hostSettings = {
+    nic: hostNicSel?.value || 'auto',
+    presetId: hostPresetSel?.value || DEFAULT_HOST_SETTINGS.presetId,
+    audioSource: hostAudioSel?.value || DEFAULT_HOST_SETTINGS.audioSource,
+    allowLoopback: Boolean(hostLoopbackChk?.checked),
+    fps: Number(hostFpsSel?.value || DEFAULT_HOST_SETTINGS.fps),
+    bitrateMbps: Math.max(4, Math.min(150, Number(hostBitrateInput?.value || DEFAULT_HOST_SETTINGS.bitrateMbps))),
+    codec: hostCodecSel?.value || DEFAULT_HOST_SETTINGS.codec,
+    rc: hostRcSel?.value || DEFAULT_HOST_SETTINGS.rc,
+    gopSeconds: Number(hostGopSel?.value || DEFAULT_HOST_SETTINGS.gopSeconds),
+    fecPercent: Number(hostFecSel?.value ?? DEFAULT_HOST_SETTINGS.fecPercent),
+  };
+  saveHostSettings();
+  updateHostSettingsUi();
+}
 
 const connUriEl = document.getElementById('conn-uri');
 const connHostEl = document.getElementById('conn-host');
@@ -61,8 +161,8 @@ for (const btn of navItems) {
   });
 }
 
-function renderNicOptions(selectEl, validNics) {
-  const prev = selectEl.value || 'auto';
+function renderNicOptions(selectEl, validNics, preferredVal = null) {
+  const prev = preferredVal || selectEl.value || 'auto';
   selectEl.innerHTML = '';
   const autoOpt = document.createElement('option');
   autoOpt.value = 'auto';
@@ -84,7 +184,7 @@ async function refreshNics() {
   const report = await api.listNics({ allowLoopback: false });
   const valid = report.valid || [];
   const rejected = report.rejected || [];
-  renderNicOptions(hostNicSel, valid);
+  renderNicOptions(hostNicSel, valid, hostSettings.nic);
   renderNicOptions(connNicSel, valid);
 
   nicValidListEl.innerHTML = valid.length === 0
@@ -287,17 +387,54 @@ btnHostToggle.addEventListener('click', async () => {
       await api.stopHost();
       showToast('已停止远程共享');
     } else {
+      syncHostSettingsFromDom();
       await api.startHost({
-        nic: hostNicSel.value,
-        presetId: hostPresetSel.value,
-        audioSource: hostAudioSel.value,
-        allowLoopback: hostLoopbackChk.checked,
+        nic: hostSettings.nic,
+        presetId: hostSettings.presetId,
+        audioSource: hostSettings.audioSource,
+        allowLoopback: hostSettings.allowLoopback,
+        fps: hostSettings.fps,
+        bitrateKbps: hostSettings.bitrateMbps * 1000,
+        codec: hostSettings.codec,
+        rc: hostSettings.rc,
+        gopSeconds: hostSettings.gopSeconds,
+        fecPercent: hostSettings.fecPercent,
       });
       showToast('本机共享已开启');
     }
   } catch (err) {
     showToast(`操作失败: ${err.message}`);
   }
+});
+
+hostPresetSel?.addEventListener('change', () => {
+  const pid = hostPresetSel.value;
+  const base = HOST_PRESET_BASELINES[pid];
+  hostSettings.presetId = pid;
+  if (base) {
+    hostSettings.fps = base.fps;
+    hostSettings.bitrateMbps = base.bitrateMbps;
+    hostSettings.rc = base.rc;
+  }
+  updateHostSettingsUi();
+  saveHostSettings();
+});
+
+for (const el of [hostNicSel, hostAudioSel, hostLoopbackChk, hostFpsSel, hostCodecSel, hostRcSel, hostGopSel, hostFecSel]) {
+  el?.addEventListener('change', () => syncHostSettingsFromDom());
+}
+
+hostBitrateInput?.addEventListener('input', () => {
+  hostSettings.bitrateMbps = Math.max(4, Math.min(150, Number(hostBitrateInput.value || 25)));
+  updateHostSettingsUi();
+});
+hostBitrateInput?.addEventListener('change', () => syncHostSettingsFromDom());
+
+btnHostResetSettings?.addEventListener('click', () => {
+  hostSettings = { ...DEFAULT_HOST_SETTINGS, nic: hostNicSel?.value || 'auto' };
+  updateHostSettingsUi();
+  saveHostSettings();
+  showToast('已恢复推荐串流参数');
 });
 
 document.getElementById('btn-copy-pin').addEventListener('click', async () => {
@@ -355,6 +492,7 @@ function escapeHtml(s) {
 }
 
 (async () => {
+  updateHostSettingsUi();
   await refreshNics();
   const [hostState, clientState] = await Promise.all([api.getHostState(), api.getClientState()]);
   renderHostState(hostState);

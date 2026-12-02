@@ -416,4 +416,20 @@ describe('transport/ws_media & auth (TCP_NODELAY, queue-depth=1 stale-frame drop
       await new Promise((r) => srv.close(r));
     }
   });
+
+  it('defaults WssMediaHub to maxVideoQueue=12 and highWatermarkBytes=4MiB while preserving explicit overrides', async () => {
+    const defaultHub = new WssMediaHub({ authTimeoutMs: 0 });
+    assert.equal(defaultHub.maxVideoQueue, 12);
+    assert.equal(defaultHub.highWatermarkBytes, 4 * 1024 * 1024);
+    await defaultHub.close();
+
+    const customHub = new WssMediaHub({
+      authTimeoutMs: 0,
+      maxVideoQueue: 3,
+      highWatermarkBytes: 16 * 1024,
+    });
+    assert.equal(customHub.maxVideoQueue, 3);
+    assert.equal(customHub.highWatermarkBytes, 16 * 1024);
+    await customHub.close();
+  });
 });

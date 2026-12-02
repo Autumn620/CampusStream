@@ -116,4 +116,20 @@ class ViewportTransformTest {
         assertEquals(0.42f, nx2, 0.001f)
         assertEquals(0.63f, ny2, 0.001f)
     }
+
+    @Test
+    fun setZoomAroundPointAndAutoFollowPanKeepCursorVisible() {
+        val vp = ViewportTransform()
+        vp.setViewSize(1920, 1080)
+        vp.setVideoSize(1920, 1080)
+
+        vp.setZoomAroundPoint(2.5f, 960f, 540f)
+        assertEquals(2.5f, vp.zoomScale, 0.001f)
+
+        // Move target point near far-right corner (0.98, 0.95) -> auto-follow should pan to reveal it
+        assertTrue(vp.panToKeepPointVisible(0.98f, 0.95f, marginRatio = 0.08f))
+        val (vx, vy) = vp.mapNormToView(0.98f, 0.95f)
+        assertTrue("Expected vx inside viewport, got $vx", vx in 0f..1920f)
+        assertTrue("Expected vy inside viewport, got $vy", vy in 0f..1080f)
+    }
 }

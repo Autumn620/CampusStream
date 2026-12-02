@@ -185,11 +185,30 @@ async function startHostDaemonInternal(opts = {}) {
   const certDir = path.join(app.getPath('userData'), 'host-certs');
   fs.mkdirSync(certDir, { recursive: true });
 
+  const resolvedPresetId = opts.presetId === 'native' ? 'ultra' : (opts.presetId || 'balanced');
+  const resolvedBitrateKbps = Number.isFinite(Number(opts.bitrateKbps))
+    ? Number(opts.bitrateKbps)
+    : (Number.isFinite(Number(opts.bitrateMbps)) ? Number(opts.bitrateMbps) * 1000 : undefined);
+  const resolvedFps = Number.isFinite(Number(opts.fps)) ? Number(opts.fps) : undefined;
+  const resolvedWidth = Number.isFinite(Number(opts.width)) ? Number(opts.width) : undefined;
+  const resolvedHeight = Number.isFinite(Number(opts.height)) ? Number(opts.height) : undefined;
+  const resolvedGop = Number.isFinite(Number(opts.gopSeconds)) ? Number(opts.gopSeconds) : undefined;
+  const resolvedFec = Number.isFinite(Number(opts.fecPercent)) ? Number(opts.fecPercent) : undefined;
+
   const daemon = daemonMod.createHostDaemon({
     repoRoot: paths.hostRepoRoot,
     defaultStaticRoot: paths.coreRoot,
     nic: opts.nic || 'auto',
-    presetId: opts.presetId || 'balanced',
+    presetId: resolvedPresetId,
+    width: resolvedWidth,
+    height: resolvedHeight,
+    fps: resolvedFps,
+    bitrateKbps: resolvedBitrateKbps,
+    codec: opts.codec || undefined,
+    rc: opts.rc || undefined,
+    gopSeconds: resolvedGop,
+    nvencPreset: opts.nvencPreset || undefined,
+    fecPercent: resolvedFec,
     httpsPort: opts.httpsPort !== undefined ? Number(opts.httpsPort) : 48443,
     udpPort: opts.udpPort !== undefined ? Number(opts.udpPort) : 48444,
     pin: opts.pin || undefined,
@@ -205,7 +224,17 @@ async function startHostDaemonInternal(opts = {}) {
   });
 
   try {
-    pushHostLog('info', `正在启动共享服务 (网卡=${opts.nic || 'auto'}, 画质=${opts.presetId || 'balanced'})...`);
+    const streamDesc = [
+      `网卡=${opts.nic || 'auto'}`,
+      `画质=${opts.presetId || 'balanced'}`,
+      resolvedFps ? `${resolvedFps}fps` : null,
+      resolvedBitrateKbps ? `${Math.round(resolvedBitrateKbps / 1000)}Mbps` : null,
+      opts.codec ? String(opts.codec).toUpperCase() : null,
+      opts.rc ? String(opts.rc).toUpperCase() : null,
+      resolvedGop ? `GOP=${resolvedGop}s` : null,
+      resolvedFec !== undefined ? `FEC=${resolvedFec}%` : null,
+    ].filter(Boolean).join(', ');
+    pushHostLog('info', `正在启动共享服务 (${streamDesc})...`);
     const info = await daemon.start();
     const status = daemon.getStatus();
     hostDaemon = daemon;

@@ -84,4 +84,52 @@ class VirtualCursorTest {
         assertEquals(0, handler.activeButtons)
         assertEquals(listOf(1, 3, 0), sentButtons)
     }
+
+    @Test
+    fun mouseAndScrollSensitivityAndStickyModifiersWorkCorrectly() {
+        val relEvents = mutableListOf<Pair<Int, Int>>()
+        val keyEvents = mutableListOf<Triple<Int, Boolean, Boolean>>() // (scancode, extended, down)
+        val handler = TouchInputHandler(
+            onMouseAbs = { _, _, _, _ -> },
+            onMouseRel = { dx, dy, _, _ -> relEvents.add(dx to dy) },
+            onKeyEvent = { sc, _, ext, down -> keyEvents.add(Triple(sc, ext, down)) },
+        )
+        handler.viewport.setViewSize(1080, 2400)
+        handler.viewport.setVideoSize(1920, 1080)
+
+        handler.mouseSensitivity = 2.0f
+        handler.setCursorNorm(0.5f, 0.5f)
+        val (x2, _) = handler.moveVirtualCursorByPixels(10f, 0f, dtMs = 50L)
+        assertEquals(0.5f + (8f * 2.0f) / 1080f, x2, 0.0005f)
+
+        handler.scrollSensitivity = 2.5f
+        assertEquals(80, handler.computeWheelDelta(10f, baseScale = 3.2f))
+        handler.scrollSensitivity = 0.5f
+        assertEquals(16, handler.computeWheelDelta(10f, baseScale = 3.2f))
+
+        // Sticky Ctrl toggled ON -> emits key down
+        assertTrue(handler.toggleStickyModifier(TouchInputHandler.StickyModifier.CTRL))
+        assertTrue(handler.isModifierActive(TouchInputHandler.StickyModifier.CTRL))
+        assertEquals(listOf(Triple(0x1D, false, true)), keyEvents)
+
+        // Combo Ctrl+C while Ctrl is sticky -> does NOT prematurely release Ctrl!
+        handler.sendKeyComboRespectingModifiers(
+            listOf(Triple(0x1D, 0xA2, false), Triple(0x2E, 0x43, false))
+        )
+        assertEquals(
+            listOf(
+                Triple(0x1D, false, true),
+                Triple(0x2E, false, true),
+                Triple(0x2E, false, false),
+            ),
+            keyEvents,
+        )
+        assertTrue(handler.isModifierActive(TouchInputHandler.StickyModifier.CTRL))
+
+        // Clear sticky modifiers -> releases Ctrl cleanly
+        handler.clearStickyModifiers()
+        assertFalse(handler.isModifierActive(TouchInputHandler.StickyModifier.CTRL))
+        assertEquals(Triple(0x1D, false, false), keyEvents.last())
+        assertTrue(relEvents.isEmpty())
+    }
 }

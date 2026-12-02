@@ -14,6 +14,10 @@ export const CRCK_HEADER_BYTES = 16;
 export const CRCK_FLAG_KEYFRAME = 0x01;
 export const CRCK_FLAG_AUDIO = 0x02;
 
+export const CRCF_MAGIC = Buffer.from('CRCF', 'ascii');
+export const CRCF_HEADER_BYTES = 18;
+export const CRCF_MAX_GROUPS = 6;
+
 export const MAX_UDP_DATAGRAM_BYTES = 1400;
 export const MAX_CHUNK_PAYLOAD = MAX_UDP_DATAGRAM_BYTES - CRCK_HEADER_BYTES; // 1384
 
@@ -254,6 +258,66 @@ export function decodeCrPacket(buf) {
   };
 }
 
+export function computeCrcfGroupCount(totalDataChunks, fecPercent = 15) {
+  const chunks = Number(totalDataChunks) | 0;
+  const pct = Number(fecPercent);
+  if (chunks < 2 || !Number.isFinite(pct) || pct <= 0) return 0;
+  const maxGroups = Math.min(CRCF_MAX_GROUPS, chunks);
+  const raw = Math.ceil((chunks * pct) / 100);
+  return Math.max(1, Math.min(maxGroups, raw));
+}
+
+export function buildCrcfParityShards(crckDatagrams, frameId, { fecPercent = 15 } = {}) {
+  if (!Array.isArray(crckDatagrams) || crckDatagrams.length < 2) {
+    return [];
+  }
+  const totalDataChunks = crckDatagrams.length;
+  const numGroups = computeCrcfGroupCount(totalDataChunks, fecPercent);
+  if (numGroups <= 0) return [];
+
+  const fid = Number(frameId) >>> 0;
+  const payloads = new Array(totalDataChunks);
+  for (let i = 0; i < totalDataChunks; i += 1) {
+    const dgram = crckDatagrams[i];
+    if (isCrckDatagram(dgram)) {
+      const len = dgram.readUInt16LE(12);
+      payloads[i] = dgram.subarray(CRCK_HEADER_BYTES, CRCK_HEADER_BYTES + len);
+    } else {
+      payloads[i] = toPayloadBuffer(dgram);
+    }
+  }
+
+  const shards = new Array(numGroups);
+  for (let g = 0; g < numGroups; g += 1) {
+    let payloadLen = 0;
+    let xorChunkLen = 0;
+    for (let idx = g; idx < totalDataChunks; idx += numGroups) {
+      const len = payloads[idx].length;
+      if (len > payloadLen) payloadLen = len;
+      xorChunkLen ^= len;
+    }
+
+    const shard = Buffer.alloc(CRCF_HEADER_BYTES + payloadLen);
+    CRCF_MAGIC.copy(shard, 0);
+    shard.writeUInt32LE(fid, 4);
+    shard.writeUInt16LE(g, 8);
+    shard.writeUInt16LE(numGroups, 10);
+    shard.writeUInt16LE(totalDataChunks, 12);
+    shard.writeUInt16LE(payloadLen, 14);
+    shard.writeUInt16LE(xorChunkLen & 0xffff, 16);
+
+    for (let idx = g; idx < totalDataChunks; idx += numGroups) {
+      const p = payloads[idx];
+      for (let j = 0; j < p.length; j += 1) {
+        shard[CRCF_HEADER_BYTES + j] ^= p[j];
+      }
+    }
+    shards[g] = shard;
+  }
+
+  return shards;
+}
+
 export function fragmentCrPacketForUdp(
   crPacket,
   frameId,
@@ -261,6 +325,7 @@ export function fragmentCrPacketForUdp(
     isKeyframe = false,
     isAudio = false,
     maxDatagramBytes = MAX_UDP_DATAGRAM_BYTES,
+    fecPercent = 0,
   } = {}
 ) {
   const pkt = toPayloadBuffer(crPacket);
@@ -297,11 +362,20 @@ export function fragmentCrPacketForUdp(
     datagrams[idx] = dgram;
   }
 
+  if (!isAudio && totalChunks >= 2 && Number(fecPercent) > 0) {
+    const parityShards = buildCrcfParityShards(datagrams, fid, { fecPercent });
+    return parityShards.length > 0 ? [...datagrams, ...parityShards] : datagrams;
+  }
+
   return datagrams;
 }
 
 export function isCrckDatagram(buf) {
   return Buffer.isBuffer(buf) && buf.length >= CRCK_HEADER_BYTES && buf.subarray(0, 4).equals(CRCK_MAGIC);
+}
+
+export function isCrcfDatagram(buf) {
+  return Buffer.isBuffer(buf) && buf.length >= CRCF_HEADER_BYTES && buf.subarray(0, 4).equals(CRCF_MAGIC);
 }
 
 export function isCrDatagram(buf) {
@@ -346,12 +420,49 @@ export function decodeCrckChunk(buf) {
   };
 }
 
+export function decodeCrcfShard(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < CRCF_HEADER_BYTES) {
+    throw new Error('CRCF datagram too short');
+  }
+  if (!buf.subarray(0, 4).equals(CRCF_MAGIC)) {
+    throw new Error('Invalid CRCF magic');
+  }
+  const frameId = buf.readUInt32LE(4);
+  const groupIdx = buf.readUInt16LE(8);
+  const numGroups = buf.readUInt16LE(10);
+  const totalDataChunks = buf.readUInt16LE(12);
+  const payloadLen = buf.readUInt16LE(14);
+  const xorChunkLen = buf.readUInt16LE(16);
+
+  if (totalDataChunks < 2) {
+    throw new Error(`Invalid CRCF totalDataChunks=${totalDataChunks}`);
+  }
+  const maxGroups = Math.min(CRCF_MAX_GROUPS, totalDataChunks);
+  if (numGroups < 1 || numGroups > maxGroups || groupIdx >= numGroups) {
+    throw new Error(`Invalid CRCF group ${groupIdx}/${numGroups} for ${totalDataChunks} chunks`);
+  }
+  if (buf.length < CRCF_HEADER_BYTES + payloadLen) {
+    throw new Error(`Truncated CRCF payload: expected ${payloadLen}, got ${buf.length - CRCF_HEADER_BYTES}`);
+  }
+
+  return {
+    frameId,
+    groupIdx,
+    numGroups,
+    totalDataChunks,
+    payloadLen,
+    xorChunkLen,
+    payload: buf.subarray(CRCF_HEADER_BYTES, CRCF_HEADER_BYTES + payloadLen),
+  };
+}
+
 export class UdpFrameReassembler {
   constructor({
     maxInFlight = 32,
     ttlMs = 150,
     maxTotalChunks = 1024,
     maxMissingReport = 64,
+    maxRetiredFrames = 512,
     onDrop = null,
     nowFn = () => performance.now(),
   } = {}) {
@@ -359,9 +470,11 @@ export class UdpFrameReassembler {
     this.ttlMs = Math.max(10, Number(ttlMs) || 150);
     this.maxTotalChunks = Math.max(1, Math.min(65535, Number(maxTotalChunks) || 1024));
     this.maxMissingReport = Math.max(1, Number(maxMissingReport) || 64);
+    this.maxRetiredFrames = Math.max(32, Number(maxRetiredFrames) || 512);
     this.onDrop = typeof onDrop === 'function' ? onDrop : null;
     this.nowFn = nowFn;
     this._pending = new Map();
+    this._retiredFrames = new Map();
     this.stats = {
       completeFrames: 0,
       unfragmentedFrames: 0,
@@ -372,11 +485,25 @@ export class UdpFrameReassembler {
       expiredFrames: 0,
       capacityEvictedFrames: 0,
       malformedDatagrams: 0,
+      fecRecoveredChunks: 0,
+      fecRecoveredFrames: 0,
     };
+  }
+
+  _markRetired(key, nowMs) {
+    if (this._retiredFrames.has(key)) {
+      this._retiredFrames.delete(key);
+    }
+    this._retiredFrames.set(key, nowMs);
+    while (this._retiredFrames.size > this.maxRetiredFrames) {
+      const oldestKey = this._retiredFrames.keys().next().value;
+      this._retiredFrames.delete(oldestKey);
+    }
   }
 
   _dropEntry(key, entry, reason) {
     this._pending.delete(key);
+    this._markRetired(key, entry.createdAtMs);
     this.stats.incompleteFramesDropped += 1;
     if (reason === 'expired') this.stats.expiredFrames += 1;
     else if (reason === 'capacity') this.stats.capacityEvictedFrames += 1;
@@ -416,80 +543,75 @@ export class UdpFrameReassembler {
     }
   }
 
-  pushDatagram(datagram, peerKey = 'default') {
-    const nowMs = this.nowFn();
-    this.sweep(nowMs);
+  _ensureEntry(key, { peerKey, frameId, totalChunks, isKeyframe = false, isAudio = false, nowMs }) {
+    while (this._pending.size >= this.maxInFlight) {
+      const oldestKey = this._pending.keys().next().value;
+      const oldestEntry = this._pending.get(oldestKey);
+      this._dropEntry(oldestKey, oldestEntry, 'capacity');
+    }
+    const entry = {
+      peerKey,
+      frameId,
+      totalChunks,
+      isKeyframe,
+      isAudio,
+      chunks: new Array(totalChunks),
+      receivedCount: 0,
+      createdAtMs: nowMs,
+      numGroups: 0,
+      fecShards: null,
+      fecRecoveredChunks: 0,
+    };
+    this._pending.set(key, entry);
+    return entry;
+  }
 
-    if (isCrDatagram(datagram)) {
-      try {
-        const packet = decodeCrPacket(datagram);
-        this.stats.completeFrames += 1;
-        this.stats.unfragmentedFrames += 1;
-        if (packet.kind === 'video' && packet.isKeyframe) {
-          this._evictOlderVideoFrames(peerKey, nowMs);
-        }
-        return { complete: true, rawPacket: datagram, packet, frameId: null };
-      } catch {
-        this.stats.malformedDatagrams += 1;
-        return null;
+  _tryRecoverGroup(entry, groupIdx) {
+    if (!entry.fecShards || !entry.fecShards[groupIdx]) return false;
+    const shard = entry.fecShards[groupIdx];
+    const numGroups = entry.numGroups;
+    let missingIdx = -1;
+    let missingCount = 0;
+    let recoveredLen = shard.xorChunkLen;
+
+    for (let idx = groupIdx; idx < entry.totalChunks; idx += numGroups) {
+      const chunk = entry.chunks[idx];
+      if (!chunk) {
+        missingIdx = idx;
+        missingCount += 1;
+        if (missingCount > 1) return false;
+      } else {
+        recoveredLen ^= chunk.length;
       }
     }
 
-    if (!isCrckDatagram(datagram)) {
+    if (missingCount !== 1 || missingIdx < 0) return false;
+    if (recoveredLen < 1 || recoveredLen > shard.payloadLen) {
       this.stats.malformedDatagrams += 1;
-      return null;
+      return false;
     }
 
-    let chunk;
-    try {
-      chunk = decodeCrckChunk(datagram);
-    } catch {
-      this.stats.malformedDatagrams += 1;
-      return null;
-    }
-
-    if (chunk.totalChunks > this.maxTotalChunks) {
-      this.stats.malformedDatagrams += 1;
-      return null;
-    }
-
-    const key = `${peerKey}:${chunk.frameId}`;
-    let entry = this._pending.get(key);
-    if (!entry) {
-      while (this._pending.size >= this.maxInFlight) {
-        const oldestKey = this._pending.keys().next().value;
-        const oldestEntry = this._pending.get(oldestKey);
-        this._dropEntry(oldestKey, oldestEntry, 'capacity');
+    const recovered = Buffer.allocUnsafe(recoveredLen);
+    shard.payload.copy(recovered, 0, 0, recoveredLen);
+    for (let idx = groupIdx; idx < entry.totalChunks; idx += numGroups) {
+      if (idx === missingIdx) continue;
+      const chunk = entry.chunks[idx];
+      const limit = Math.min(recoveredLen, chunk.length);
+      for (let j = 0; j < limit; j += 1) {
+        recovered[j] ^= chunk[j];
       }
-      entry = {
-        peerKey,
-        frameId: chunk.frameId,
-        totalChunks: chunk.totalChunks,
-        isKeyframe: chunk.isKeyframe,
-        isAudio: chunk.isAudio,
-        chunks: new Array(chunk.totalChunks),
-        receivedCount: 0,
-        createdAtMs: nowMs,
-      };
-      this._pending.set(key, entry);
-    } else if (entry.totalChunks !== chunk.totalChunks) {
-      this.stats.malformedDatagrams += 1;
-      return null;
     }
 
-    if (entry.chunks[chunk.chunkIdx]) {
-      this.stats.duplicateChunks += 1;
-      return { complete: false, frameId: chunk.frameId };
-    }
-
-    entry.chunks[chunk.chunkIdx] = Buffer.from(chunk.payload);
+    entry.chunks[missingIdx] = recovered;
     entry.receivedCount += 1;
+    entry.fecRecoveredChunks += 1;
+    this.stats.fecRecoveredChunks += 1;
+    return true;
+  }
 
-    if (entry.receivedCount < entry.totalChunks) {
-      return { complete: false, frameId: chunk.frameId };
-    }
-
+  _completeEntry(key, entry, peerKey) {
     this._pending.delete(key);
+    this._markRetired(key, entry.createdAtMs);
     const fullBuffer = Buffer.concat(entry.chunks);
 
     let packet;
@@ -502,6 +624,9 @@ export class UdpFrameReassembler {
 
     this.stats.completeFrames += 1;
     this.stats.reassembledFrames += 1;
+    if (entry.fecRecoveredChunks > 0) {
+      this.stats.fecRecoveredFrames += 1;
+    }
     if (packet.kind === 'video' && packet.isKeyframe) {
       this._evictOlderVideoFrames(peerKey, entry.createdAtMs);
     }
@@ -510,12 +635,160 @@ export class UdpFrameReassembler {
       complete: true,
       rawPacket: fullBuffer,
       packet,
-      frameId: chunk.frameId,
+      frameId: entry.frameId,
+      fecRecoveredChunks: entry.fecRecoveredChunks,
     };
+  }
+
+  pushDatagram(datagram, peerKey = 'default') {
+    const nowMs = this.nowFn();
+    this.sweep(nowMs);
+
+    const dgram = Buffer.isBuffer(datagram)
+      ? datagram
+      : datagram instanceof Uint8Array
+        ? Buffer.from(datagram.buffer, datagram.byteOffset, datagram.byteLength)
+        : datagram;
+
+    if (isCrDatagram(dgram)) {
+      try {
+        const packet = decodeCrPacket(dgram);
+        this.stats.completeFrames += 1;
+        this.stats.unfragmentedFrames += 1;
+        if (packet.kind === 'video' && packet.isKeyframe) {
+          this._evictOlderVideoFrames(peerKey, nowMs);
+        }
+        return { complete: true, rawPacket: dgram, packet, frameId: null };
+      } catch {
+        this.stats.malformedDatagrams += 1;
+        return null;
+      }
+    }
+
+    if (isCrcfDatagram(dgram)) {
+      let shard;
+      try {
+        shard = decodeCrcfShard(dgram);
+      } catch {
+        this.stats.malformedDatagrams += 1;
+        return null;
+      }
+
+      if (shard.totalDataChunks > this.maxTotalChunks) {
+        this.stats.malformedDatagrams += 1;
+        return null;
+      }
+
+      const key = `${peerKey}:${shard.frameId}`;
+      if (this._retiredFrames.has(key)) {
+        return { complete: false, frameId: shard.frameId };
+      }
+
+      let entry = this._pending.get(key);
+      if (!entry) {
+        entry = this._ensureEntry(key, {
+          peerKey,
+          frameId: shard.frameId,
+          totalChunks: shard.totalDataChunks,
+          nowMs,
+        });
+      } else if (entry.totalChunks !== shard.totalDataChunks) {
+        this.stats.malformedDatagrams += 1;
+        return null;
+      }
+
+      if (entry.numGroups === 0) {
+        entry.numGroups = shard.numGroups;
+        entry.fecShards = new Array(shard.numGroups);
+      } else if (entry.numGroups !== shard.numGroups) {
+        this.stats.malformedDatagrams += 1;
+        return null;
+      }
+
+      if (entry.fecShards[shard.groupIdx]) {
+        this.stats.duplicateChunks += 1;
+        return { complete: false, frameId: shard.frameId };
+      }
+
+      entry.fecShards[shard.groupIdx] = {
+        ...shard,
+        payload: Buffer.from(shard.payload),
+      };
+
+      this._tryRecoverGroup(entry, shard.groupIdx);
+      if (entry.receivedCount >= entry.totalChunks) {
+        return this._completeEntry(key, entry, peerKey);
+      }
+      return { complete: false, frameId: shard.frameId };
+    }
+
+    if (!isCrckDatagram(dgram)) {
+      this.stats.malformedDatagrams += 1;
+      return null;
+    }
+
+    let chunk;
+    try {
+      chunk = decodeCrckChunk(dgram);
+    } catch {
+      this.stats.malformedDatagrams += 1;
+      return null;
+    }
+
+    if (chunk.totalChunks > this.maxTotalChunks) {
+      this.stats.malformedDatagrams += 1;
+      return null;
+    }
+
+    const key = `${peerKey}:${chunk.frameId}`;
+    if (this._retiredFrames.has(key)) {
+      return { complete: false, frameId: chunk.frameId };
+    }
+
+    let entry = this._pending.get(key);
+    if (!entry) {
+      entry = this._ensureEntry(key, {
+        peerKey,
+        frameId: chunk.frameId,
+        totalChunks: chunk.totalChunks,
+        isKeyframe: chunk.isKeyframe,
+        isAudio: chunk.isAudio,
+        nowMs,
+      });
+    } else if (entry.totalChunks !== chunk.totalChunks) {
+      this.stats.malformedDatagrams += 1;
+      return null;
+    } else {
+      entry.isKeyframe = entry.isKeyframe || chunk.isKeyframe;
+      entry.isAudio = entry.isAudio || chunk.isAudio;
+    }
+
+    if (entry.chunks[chunk.chunkIdx]) {
+      this.stats.duplicateChunks += 1;
+      return { complete: false, frameId: chunk.frameId };
+    }
+
+    entry.chunks[chunk.chunkIdx] = Buffer.from(chunk.payload);
+    entry.receivedCount += 1;
+
+    if (entry.receivedCount >= entry.totalChunks) {
+      return this._completeEntry(key, entry, peerKey);
+    }
+
+    if (entry.numGroups > 0 && entry.fecShards) {
+      const groupIdx = chunk.chunkIdx % entry.numGroups;
+      this._tryRecoverGroup(entry, groupIdx);
+      if (entry.receivedCount >= entry.totalChunks) {
+        return this._completeEntry(key, entry, peerKey);
+      }
+    }
+
+    return { complete: false, frameId: chunk.frameId };
   }
 
   clear() {
     this._pending.clear();
+    this._retiredFrames.clear();
   }
 }
 

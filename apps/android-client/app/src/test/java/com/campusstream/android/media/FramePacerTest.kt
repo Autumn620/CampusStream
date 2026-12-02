@@ -191,4 +191,76 @@ class FramePacerTest {
         assertTrue("Expected p95 ~33.3ms, got ${snap.p95IntervalMs}", snap.p95IntervalMs in 32.5f..34.0f)
         assertTrue("Expected max ~33.3ms, got ${snap.maxIntervalMs}", snap.maxIntervalMs in 32.5f..34.0f)
     }
+
+    @Test
+    fun smoothMode_depth4_zeroDropsOnWifi3to4FrameBurstsAt60Fps() {
+        assertEquals(4, PacingMode.SMOOTH.maxQueueDepth)
+        assertEquals(0.58, PacingMode.SMOOTH.catchupRatio, 0.0001)
+        assertEquals(2, PacingMode.BALANCED.maxQueueDepth)
+        assertEquals(0.55, PacingMode.BALANCED.catchupRatio, 0.0001)
+        assertEquals(1, PacingMode.IMMEDIATE.maxQueueDepth)
+        assertEquals(0.0, PacingMode.IMMEDIATE.catchupRatio, 0.0001)
+
+        // 120 frames across 2 seconds at 60fps: alternating 4-frame bursts in 1.5ms every 66.6ms
+        val arrivals = LongArray(120) { i ->
+            val burstIdx = i / 4
+            val slot = i % 4
+            burstIdx * 66_666_666L + slot * 400_000L
+        }
+
+        val pacer = FramePacer(mode = PacingMode.SMOOTH).apply { targetFps = 60 }
+        val vsyncStepNs = 16_666_666L
+        val endTimeNs = arrivals.last() + 100_000_000L
+        var frameIdx = 0
+        var vsyncIdx = 0L
+        val released = mutableListOf<Int>()
+        val dropped = mutableListOf<Int>()
+
+        while (true) {
+            val nextArrival = if (frameIdx < arrivals.size) arrivals[frameIdx] else Long.MAX_VALUE
+            val nextVsync = vsyncIdx * vsyncStepNs
+            if (frameIdx >= arrivals.size && (pacer.pendingCount == 0 || nextVsync > endTimeNs)) break
+            if (nextArrival <= nextVsync) {
+                pacer.onDecodedBuffer(frameIdx, nextArrival, { released.add(it) }, { dropped.add(it) })
+                frameIdx++
+            } else {
+                pacer.onVsync(nextVsync) { released.add(it) }
+                vsyncIdx++
+            }
+        }
+
+        assertEquals("SMOOTH depth-4 must drop 0 frames on 4-frame bursts", 0, dropped.size)
+        assertEquals(0L, pacer.pacingDroppedCount)
+        assertEquals(120, released.size)
+    }
+
+    @Test
+    fun immediateMode_releasesOnNextVsyncWithZeroCooldownAndLiveModeSwitchTrims() {
+        val pacer = FramePacer(mode = PacingMode.SMOOTH).apply { targetFps = 60 }
+        val rendered = mutableListOf<Int>()
+        val dropped = mutableListOf<Int>()
+
+        for (i in 0 until 4) {
+            pacer.onDecodedBuffer(i, i * 500_000L, { rendered.add(it) }, { dropped.add(it) })
+        }
+        assertEquals(4, pacer.pendingCount)
+        assertTrue(dropped.isEmpty())
+
+        // Switch live from SMOOTH (4) -> BALANCED (2) -> drops oldest 2 frames cleanly
+        pacer.setMode(PacingMode.BALANCED)
+        pacer.trimToMaxDepth { dropped.add(it) }
+        assertEquals(listOf(0, 1), dropped)
+        assertEquals(2, pacer.pendingCount)
+
+        // Switch to IMMEDIATE (1, 0.0) -> trims to 1, and releases immediately even 1ms after prev render
+        pacer.setMode(PacingMode.IMMEDIATE)
+        pacer.trimToMaxDepth { dropped.add(it) }
+        assertEquals(listOf(0, 1, 2), dropped)
+        assertEquals(1, pacer.pendingCount)
+
+        assertTrue(pacer.onVsync(10_000_000L) { rendered.add(it) })
+        pacer.onDecodedBuffer(4, 10_500_000L, { rendered.add(it) }, { dropped.add(it) })
+        assertTrue(pacer.onVsync(11_000_000L) { rendered.add(it) })
+        assertEquals(listOf(3, 4), rendered)
+    }
 }

@@ -1,9 +1,9 @@
 package com.campusstream.android.protocol
 
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import kotlin.math.ceil
 
 object CrConstants {
     const val CR_HEADER_BYTES = 40
@@ -17,6 +17,9 @@ object CrConstants {
     const val CRCK_HEADER_BYTES = 16
     const val CRCK_FLAG_KEYFRAME = 0x01
     const val CRCK_FLAG_AUDIO = 0x02
+
+    const val CRCF_HEADER_BYTES = 18
+    const val MAX_FEC_GROUPS = 6
 
     const val MAX_UDP_DATAGRAM_BYTES = 1400
     const val MAX_CHUNK_PAYLOAD = MAX_UDP_DATAGRAM_BYTES - CRCK_HEADER_BYTES
@@ -87,6 +90,16 @@ data class CrckChunk(
     val payload: ByteArray,
 )
 
+data class CrcfShard(
+    val frameId: Long,
+    val groupIdx: Int,
+    val numGroups: Int,
+    val totalDataChunks: Int,
+    val payloadLen: Int,
+    val xorChunkLen: Int,
+    val xorPayload: ByteArray,
+)
+
 data class UdpAck(
     val clientNonce: ByteArray,
     val hostIfIndex: Long,
@@ -114,6 +127,14 @@ object CrProtocol {
             buf[1] == 'R'.code.toByte() &&
             buf[2] == 'C'.code.toByte() &&
             buf[3] == 'K'.code.toByte()
+    }
+
+    fun isCrcfDatagram(buf: ByteArray, length: Int = buf.size): Boolean {
+        if (length < CrConstants.CRCF_HEADER_BYTES || buf.size < length) return false
+        return buf[0] == 'C'.code.toByte() &&
+            buf[1] == 'R'.code.toByte() &&
+            buf[2] == 'C'.code.toByte() &&
+            buf[3] == 'F'.code.toByte()
     }
 
     fun decodeCrPacket(buf: ByteArray, length: Int = buf.size): CrPacket {
@@ -307,6 +328,94 @@ object CrProtocol {
         }
     }
 
+    fun computeFecGroupCount(totalDataChunks: Int, fecPercent: Int): Int {
+        if (totalDataChunks < 2 || fecPercent <= 0) return 0
+        val raw = ceil(totalDataChunks * fecPercent / 100.0).toInt()
+        return raw.coerceIn(1, minOf(CrConstants.MAX_FEC_GROUPS, totalDataChunks))
+    }
+
+    fun decodeCrcfShard(buf: ByteArray, length: Int = buf.size): CrcfShard {
+        require(length >= CrConstants.CRCF_HEADER_BYTES && buf.size >= length) {
+            "CRCF datagram too short"
+        }
+        require(isCrcfDatagram(buf, length)) { "Invalid CRCF magic" }
+        val bb = ByteBuffer.wrap(buf, 0, length).order(ByteOrder.LITTLE_ENDIAN)
+        val frameId = bb.getInt(4).toLong() and 0xFFFF_FFFFL
+        val groupIdx = bb.getShort(8).toInt() and 0xFFFF
+        val numGroups = bb.getShort(10).toInt() and 0xFFFF
+        val totalDataChunks = bb.getShort(12).toInt() and 0xFFFF
+        val payloadLen = bb.getShort(14).toInt() and 0xFFFF
+        val xorChunkLen = bb.getShort(16).toInt() and 0xFFFF
+        require(totalDataChunks >= 1 && numGroups >= 1 && groupIdx < numGroups && numGroups <= totalDataChunks) {
+            "Invalid CRCF metadata ($groupIdx/$numGroups, chunks=$totalDataChunks)"
+        }
+        require(length >= CrConstants.CRCF_HEADER_BYTES + payloadLen) {
+            "Truncated CRCF payload"
+        }
+        val xorPayload = buf.copyOfRange(
+            CrConstants.CRCF_HEADER_BYTES,
+            CrConstants.CRCF_HEADER_BYTES + payloadLen,
+        )
+        return CrcfShard(
+            frameId = frameId,
+            groupIdx = groupIdx,
+            numGroups = numGroups,
+            totalDataChunks = totalDataChunks,
+            payloadLen = payloadLen,
+            xorChunkLen = xorChunkLen,
+            xorPayload = xorPayload,
+        )
+    }
+
+    fun encodeCrcfShards(
+        dataDatagrams: List<ByteArray>,
+        frameId: Long,
+        fecPercent: Int,
+    ): List<ByteArray> {
+        val totalDataChunks = dataDatagrams.size
+        val numGroups = computeFecGroupCount(totalDataChunks, fecPercent)
+        if (numGroups <= 0) return emptyList()
+        val payloads = dataDatagrams.map { dgram ->
+            decodeCrckChunk(dgram).payload
+        }
+        val shards = ArrayList<ByteArray>(numGroups)
+        for (g in 0 until numGroups) {
+            var maxLen = 0
+            var xorChunkLen = 0
+            var idx = g
+            while (idx < totalDataChunks) {
+                val p = payloads[idx]
+                if (p.size > maxLen) maxLen = p.size
+                xorChunkLen = xorChunkLen xor p.size
+                idx += numGroups
+            }
+            val shard = ByteArray(CrConstants.CRCF_HEADER_BYTES + maxLen)
+            val bb = ByteBuffer.wrap(shard).order(ByteOrder.LITTLE_ENDIAN)
+            bb.put(0, 'C'.code.toByte())
+            bb.put(1, 'R'.code.toByte())
+            bb.put(2, 'C'.code.toByte())
+            bb.put(3, 'F'.code.toByte())
+            bb.putInt(4, frameId.toInt())
+            bb.putShort(8, g.toShort())
+            bb.putShort(10, numGroups.toShort())
+            bb.putShort(12, totalDataChunks.toShort())
+            bb.putShort(14, maxLen.toShort())
+            bb.putShort(16, xorChunkLen.toShort())
+
+            idx = g
+            while (idx < totalDataChunks) {
+                val p = payloads[idx]
+                for (b in p.indices) {
+                    shard[CrConstants.CRCF_HEADER_BYTES + b] =
+                        (shard[CrConstants.CRCF_HEADER_BYTES + b].toInt() xor p[b].toInt()).toByte()
+                }
+                idx += numGroups
+            }
+            shards.add(shard)
+        }
+        return shards
+    }
+
     fun encodeUdpHello(token: String, clientNonce: ByteArray): ByteArray {
         require(clientNonce.size == 8) { "clientNonce must be 8 bytes" }
         val tokenBytes = token.toByteArray(StandardCharsets.UTF_8)
@@ -376,18 +485,27 @@ class UdpFrameReassembler(
     private class PendingFrame(
         val frameId: Long,
         val totalChunks: Int,
-        val isKeyframe: Boolean,
-        val isAudio: Boolean,
+        var isKeyframe: Boolean,
+        var isAudio: Boolean,
         val createdAtMs: Long,
     ) {
         val chunks = arrayOfNulls<ByteArray>(totalChunks)
         var receivedCount = 0
+        var numGroups = 0
+        var fecShards: Array<CrcfShard?>? = null
+        var recoveredViaFec = false
     }
 
     private val pending = LinkedHashMap<Long, PendingFrame>()
+    private val recentlyCompleted = LinkedHashMap<Long, Long>()
+
     var droppedCount: Long = 0L
         private set
     var completedCount: Long = 0L
+        private set
+    var fecRecoveredChunks: Long = 0L
+        private set
+    var fecRecoveredFrames: Long = 0L
         private set
 
     fun sweep(nowMs: Long = nowMsProvider()) {
@@ -397,6 +515,16 @@ class UdpFrameReassembler(
             if (nowMs - entry.createdAtMs > ttlMs) {
                 it.remove()
                 droppedCount++
+            }
+        }
+        val recentTtl = maxOf(ttlMs * 4L, 1000L)
+        val recIt = recentlyCompleted.entries.iterator()
+        while (recIt.hasNext()) {
+            val completedAt = recIt.next().value
+            if (nowMs - completedAt > recentTtl) {
+                recIt.remove()
+            } else {
+                break
             }
         }
     }
@@ -410,6 +538,129 @@ class UdpFrameReassembler(
                 droppedCount++
             }
         }
+    }
+
+    private fun getOrCreatePending(
+        frameId: Long,
+        totalChunks: Int,
+        isKeyframe: Boolean,
+        isAudio: Boolean,
+        nowMs: Long,
+    ): PendingFrame? {
+        var entry = pending[frameId]
+        if (entry == null) {
+            while (pending.size >= maxInFlight) {
+                val oldestKey = pending.keys.first()
+                pending.remove(oldestKey)
+                droppedCount++
+            }
+            entry = PendingFrame(
+                frameId = frameId,
+                totalChunks = totalChunks,
+                isKeyframe = isKeyframe,
+                isAudio = isAudio,
+                createdAtMs = nowMs,
+            )
+            pending[frameId] = entry
+        } else if (entry.totalChunks != totalChunks) {
+            return null
+        } else {
+            if (isKeyframe) entry.isKeyframe = true
+            if (isAudio) entry.isAudio = true
+        }
+        return entry
+    }
+
+    private fun tryRecoverGroup(entry: PendingFrame, groupIdx: Int): Boolean {
+        val shards = entry.fecShards ?: return false
+        if (groupIdx < 0 || groupIdx >= shards.size) return false
+        val shard = shards[groupIdx] ?: return false
+        val numGroups = entry.numGroups
+        if (numGroups <= 0) return false
+
+        var missingIdx = -1
+        var missingCount = 0
+        var idx = groupIdx
+        while (idx < entry.totalChunks) {
+            if (entry.chunks[idx] == null) {
+                missingIdx = idx
+                missingCount++
+                if (missingCount > 1) return false
+            }
+            idx += numGroups
+        }
+        if (missingCount != 1 || missingIdx < 0) return false
+
+        var recoveredLen = shard.xorChunkLen
+        idx = groupIdx
+        while (idx < entry.totalChunks) {
+            if (idx != missingIdx) {
+                val part = entry.chunks[idx] ?: return false
+                recoveredLen = recoveredLen xor part.size
+            }
+            idx += numGroups
+        }
+        if (recoveredLen < 0 || recoveredLen > shard.xorPayload.size) {
+            return false
+        }
+
+        val recovered = ByteArray(recoveredLen)
+        if (recoveredLen > 0) {
+            System.arraycopy(shard.xorPayload, 0, recovered, 0, recoveredLen)
+            idx = groupIdx
+            while (idx < entry.totalChunks) {
+                if (idx != missingIdx) {
+                    val part = entry.chunks[idx]!!
+                    val n = minOf(recoveredLen, part.size)
+                    for (b in 0 until n) {
+                        recovered[b] = (recovered[b].toInt() xor part[b].toInt()).toByte()
+                    }
+                }
+                idx += numGroups
+            }
+        }
+
+        entry.chunks[missingIdx] = recovered
+        entry.receivedCount++
+        entry.recoveredViaFec = true
+        fecRecoveredChunks++
+        return true
+    }
+
+    private fun finalizeFrame(entry: PendingFrame, nowMs: Long): ReassembledFrame? {
+        pending.remove(entry.frameId)
+        recentlyCompleted[entry.frameId] = nowMs
+        while (recentlyCompleted.size > 256) {
+            val oldest = recentlyCompleted.keys.first()
+            recentlyCompleted.remove(oldest)
+        }
+
+        var totalBytes = 0
+        for (part in entry.chunks) {
+            totalBytes += part?.size ?: return null
+        }
+        val full = ByteArray(totalBytes)
+        var offset = 0
+        for (part in entry.chunks) {
+            val p = part!!
+            System.arraycopy(p, 0, full, offset, p.size)
+            offset += p.size
+        }
+
+        val pkt = try {
+            CrProtocol.decodeCrPacket(full)
+        } catch (_: Exception) {
+            return null
+        }
+
+        completedCount++
+        if (entry.recoveredViaFec) {
+            fecRecoveredFrames++
+        }
+        if (pkt is CrPacket.Video && pkt.isKeyframe) {
+            evictOlderVideoFrames(entry.createdAtMs)
+        }
+        return ReassembledFrame(complete = true, frameId = entry.frameId, packet = pkt, rawPacket = full)
     }
 
     fun pushDatagram(buf: ByteArray, length: Int = buf.size): ReassembledFrame? {
@@ -434,6 +685,46 @@ class UdpFrameReassembler(
             }
         }
 
+        if (CrProtocol.isCrcfDatagram(buf, length)) {
+            val shard = try {
+                CrProtocol.decodeCrcfShard(buf, length)
+            } catch (_: Exception) {
+                return null
+            }
+            if (shard.totalDataChunks > maxTotalChunks) {
+                return null
+            }
+            if (recentlyCompleted.containsKey(shard.frameId)) {
+                return ReassembledFrame(complete = false, frameId = shard.frameId)
+            }
+            val entry = getOrCreatePending(
+                frameId = shard.frameId,
+                totalChunks = shard.totalDataChunks,
+                isKeyframe = false,
+                isAudio = false,
+                nowMs = nowMs,
+            ) ?: return null
+
+            if (entry.numGroups == 0) {
+                entry.numGroups = shard.numGroups
+                entry.fecShards = arrayOfNulls(shard.numGroups)
+            } else if (entry.numGroups != shard.numGroups) {
+                return null
+            }
+            val shards = entry.fecShards ?: return null
+            if (shards[shard.groupIdx] != null) {
+                return ReassembledFrame(complete = false, frameId = shard.frameId)
+            }
+            shards[shard.groupIdx] = shard
+            tryRecoverGroup(entry, shard.groupIdx)
+
+            return if (entry.receivedCount >= entry.totalChunks) {
+                finalizeFrame(entry, nowMs)
+            } else {
+                ReassembledFrame(complete = false, frameId = shard.frameId)
+            }
+        }
+
         if (!CrProtocol.isCrckDatagram(buf, length)) {
             return null
         }
@@ -447,25 +738,17 @@ class UdpFrameReassembler(
         if (chunk.totalChunks > maxTotalChunks) {
             return null
         }
-
-        var entry = pending[chunk.frameId]
-        if (entry == null) {
-            while (pending.size >= maxInFlight) {
-                val oldestKey = pending.keys.first()
-                pending.remove(oldestKey)
-                droppedCount++
-            }
-            entry = PendingFrame(
-                frameId = chunk.frameId,
-                totalChunks = chunk.totalChunks,
-                isKeyframe = chunk.isKeyframe,
-                isAudio = chunk.isAudio,
-                createdAtMs = nowMs,
-            )
-            pending[chunk.frameId] = entry
-        } else if (entry.totalChunks != chunk.totalChunks) {
-            return null
+        if (recentlyCompleted.containsKey(chunk.frameId)) {
+            return ReassembledFrame(complete = false, frameId = chunk.frameId)
         }
+
+        val entry = getOrCreatePending(
+            frameId = chunk.frameId,
+            totalChunks = chunk.totalChunks,
+            isKeyframe = chunk.isKeyframe,
+            isAudio = chunk.isAudio,
+            nowMs = nowMs,
+        ) ?: return null
 
         if (entry.chunks[chunk.chunkIdx] != null) {
             return ReassembledFrame(complete = false, frameId = chunk.frameId)
@@ -474,31 +757,19 @@ class UdpFrameReassembler(
         entry.chunks[chunk.chunkIdx] = chunk.payload
         entry.receivedCount++
 
+        if (entry.receivedCount < entry.totalChunks && entry.numGroups > 0) {
+            tryRecoverGroup(entry, chunk.chunkIdx % entry.numGroups)
+        }
+
         if (entry.receivedCount < entry.totalChunks) {
             return ReassembledFrame(complete = false, frameId = chunk.frameId)
         }
 
-        pending.remove(chunk.frameId)
-        val out = ByteArrayOutputStream(entry.totalChunks * CrConstants.MAX_CHUNK_PAYLOAD)
-        for (part in entry.chunks) {
-            if (part != null) out.write(part)
-        }
-        val full = out.toByteArray()
-
-        val pkt = try {
-            CrProtocol.decodeCrPacket(full)
-        } catch (_: Exception) {
-            return null
-        }
-
-        completedCount++
-        if (pkt is CrPacket.Video && pkt.isKeyframe) {
-            evictOlderVideoFrames(entry.createdAtMs)
-        }
-        return ReassembledFrame(complete = true, frameId = chunk.frameId, packet = pkt, rawPacket = full)
+        return finalizeFrame(entry, nowMs)
     }
 
     fun clear() {
         pending.clear()
+        recentlyCompleted.clear()
     }
 }

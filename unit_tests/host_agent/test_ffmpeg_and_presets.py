@@ -779,3 +779,130 @@ def test_v130_nvenc_dpb1_vbr_and_zero_copy_ddagrab() -> None:
             assert line.strip().endswith("= 1"), f"Expected max_dec_frame_buffering = 1, got: {line}"
             break
 
+
+def test_v140_dynamic_rc_gop_nvenc_preset_and_ultra_25000k() -> None:
+    paths = require_ffmpeg_paths()
+    ff = paths["ffmpeg"]
+
+    presets_by_id = {p["id"]: p for p in list_presets()}
+    assert presets_by_id["smooth"]["bitrateKbps"] == 4000
+    assert presets_by_id["balanced"]["bitrateKbps"] == 12000
+    assert presets_by_id["ultra"]["bitrateKbps"] == 25000
+    assert presets_by_id["max"]["bitrateKbps"] == 120000
+    assert presets_by_id["max"]["rc"] == "cbr"
+    assert presets_by_id["max"]["native"] is True
+    for p in presets_by_id.values():
+        assert p["gopSeconds"] == 3
+        assert p["nvencPreset"] == "p2"
+        assert p["fecPercent"] == 15
+
+    # Ultra defaults: 25000k with 1.5x VBR cap = 37500k, gopSeconds=3 -> -g 180, nvencPreset=p2
+    p_ultra = resolve_preset("ultra")
+    assert p_ultra.bitrate_kbps == 25000
+    assert p_ultra.rc == "vbr"
+    assert p_ultra.gop_seconds == 3
+    assert p_ultra.nvenc_preset == "p2"
+    assert p_ultra.fec_percent == 15
+
+    cmd_ultra = build_ffmpeg_command(
+        ffmpeg_exe=ff,
+        preset=p_ultra,
+        source="ddagrab",
+        src_width=2560,
+        src_height=1440,
+    )
+    assert cmd_ultra[cmd_ultra.index("-b:v") + 1] == "25000k"
+    assert cmd_ultra[cmd_ultra.index("-maxrate") + 1] == "37500k"
+    assert cmd_ultra[cmd_ultra.index("-preset") + 1] == "p2"
+    assert cmd_ultra[cmd_ultra.index("-g") + 1] == "180"
+    assert cmd_ultra[cmd_ultra.index("-keyint_min") + 1] == "180"
+
+    # Dynamic rc, gopSeconds, nvencPreset, fecPercent overrides
+    p_dyn = resolve_preset(
+        "balanced",
+        fps=120,
+        bitrate_kbps=40000,
+        codec="hevc",
+        rc="cbr",
+        gop_seconds=5,
+        nvenc_preset="p4",
+        fec_percent=25,
+    )
+    assert p_dyn.codec == "hevc_nvenc"
+    assert p_dyn.rc == "cbr"
+    assert p_dyn.gop_seconds == 5
+    assert p_dyn.nvenc_preset == "p4"
+    assert p_dyn.fec_percent == 25
+    assert p_dyn.to_dict()["gopSeconds"] == 5
+    assert p_dyn.to_dict()["nvencPreset"] == "p4"
+    assert p_dyn.to_dict()["fecPercent"] == 25
+
+    cmd_dyn = build_ffmpeg_command(
+        ffmpeg_exe=ff,
+        preset=p_dyn,
+        source="testpattern",
+        use_scale_cuda=True,
+    )
+    assert cmd_dyn[cmd_dyn.index("-c:v") + 1] == "hevc_nvenc"
+    assert cmd_dyn[cmd_dyn.index("-rc") + 1] == "cbr"
+    assert cmd_dyn[cmd_dyn.index("-minrate") + 1] == "40000k"
+    assert cmd_dyn[cmd_dyn.index("-preset") + 1] == "p4"
+    assert cmd_dyn[cmd_dyn.index("-g") + 1] == "600"
+    assert cmd_dyn[cmd_dyn.index("-keyint_min") + 1] == "600"
+
+    # Validation checks
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", rc="abr")
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", gop_seconds=0)
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", gop_seconds=6)
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", nvenc_preset="p5")
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", fec_percent=-1)
+    with pytest.raises(ValueError):
+        resolve_preset("balanced", fec_percent=31)
+
+    # Live VideoCaptureEngine dynamic start_stream + set_preset with rc, gopSeconds, nvencPreset, fecPercent
+    engine = VideoCaptureEngine(on_frame=lambda _f: None, on_status=lambda _t, _d: None)
+    try:
+        start_res = engine.start_stream(
+            preset_id="smooth",
+            fps=60,
+            rc="cbr",
+            gop_seconds=2,
+            nvenc_preset="p1",
+            fec_percent=20,
+            encoder_mode="nvenc",
+            source="testpattern",
+        )
+        assert start_res["preset"]["rc"] == "cbr"
+        assert start_res["preset"]["gopSeconds"] == 2
+        assert start_res["preset"]["nvencPreset"] == "p1"
+        assert start_res["preset"]["fecPercent"] == 20
+
+        # FEC-only update applies without error and updates preset dict
+        fec_res = engine.set_preset(fec_percent=30)
+        assert fec_res["ok"] is True
+        assert fec_res["preset"]["fecPercent"] == 30
+        assert fec_res["preset"]["gopSeconds"] == 2
+        assert fec_res["preset"]["rc"] == "cbr"
+
+        # Full dynamic set_preset swap
+        swap_res = engine.set_preset(
+            preset_id="balanced",
+            rc="vbr",
+            gop_seconds=4,
+            nvenc_preset="p3",
+            fec_percent=10,
+        )
+        assert swap_res["ok"] is True
+        assert swap_res["preset"]["rc"] == "vbr"
+        assert swap_res["preset"]["gopSeconds"] == 4
+        assert swap_res["preset"]["nvencPreset"] == "p3"
+        assert swap_res["preset"]["fecPercent"] == 10
+    finally:
+        engine.stop_stream()
+
+
