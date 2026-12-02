@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CampusStream Desktop</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%230b1120'/><path d='M3.5 4.5h9v6h-9z' fill='%2338bdf8'/><path d='M6 12h4' stroke='%2394a3b8' stroke-width='1.5' stroke-linecap='round'/></svg>" />
+  <link rel="stylesheet" href="/win/styles.css" />
+</head>
+<body>
+  <header class="win-topbar" data-testid="win-topbar">
+    <div class="win-brand">
+      <span class="win-dot" data-testid="conn-dot" data-status="disconnected"></span>
+      <strong>CampusStream</strong>
+      <span class="win-pill" data-testid="transport-pill">Disconnected</span>
+      <span class="win-pill win-pill-muted" data-testid="unicast-pill">IP_UNICAST_IF=31</span>
+    </div>
+
+    <div class="win-bar-controls">
+      <label class="win-label">NIC
+        <select data-testid="nic-select"></select>
+      </label>
+      <span class="win-pill win-pill-warn" data-testid="rejected-nics-pill" title="Virtual/TUN adapters excluded">0 excluded</span>
+      <button type="button" class="cs-btn" data-testid="btn-pointer-lock" title="Toggle Pointer Lock (F9)">Pointer Lock</button>
+      <button type="button" class="cs-btn" data-testid="btn-hud-toggle">HUD</button>
+      <button type="button" class="cs-btn" data-testid="btn-connect-modal">Connect</button>
+      <button type="button" class="cs-btn cs-btn-primary" data-testid="reconnect-btn" hidden>Reconnect</button>
+      <button type="button" class="cs-btn" data-testid="btn-disconnect" hidden>Disconnect</button>
+    </div>
+  </header>
+
+  <main class="win-stage" data-testid="win-stage">
+    <canvas id="remote-canvas" data-testid="remote-canvas" tabindex="0"></canvas>
+    <div id="hud-root" class="win-hud-root"></div>
+    <div class="win-toast" data-testid="win-toast" hidden></div>
+  </main>
+
+  <dialog class="win-modal" data-testid="connect-dialog">
+    <form method="dialog" class="win-modal-form" data-testid="connect-form">
+      <h2>Connect to CampusStream Host</h2>
+      <label>
+        Pairing URI (`campusrdp://v1/...`)
+        <input type="text" name="uri" data-testid="input-uri" placeholder="campusrdp://v1/..." />
+      </label>
+      <div class="win-form-grid">
+        <label>Host IP <input type="text" name="host" data-testid="input-host" placeholder="10.21.35.181" /></label>
+        <label>HTTPS Port <input type="number" name="port" data-testid="input-port" value="48443" /></label>
+        <label>PIN <input type="text" name="pin" data-testid="input-pin" placeholder="123456" /></label>
+        <label>Transport
+          <select name="transport" data-testid="input-transport">
+            <option value="auto">Auto (UDP preferred)</option>
+            <option value="udp">UDP Pinned</option>
+            <option value="wss">WSS TLS Pinned</option>
+          </select>
+        </label>
+      </div>
+      <div class="win-modal-actions">
+        <button type="button" class="cs-btn" data-testid="btn-mdns-scan">Scan mDNS</button>
+        <button type="button" class="cs-btn" data-testid="btn-modal-cancel">Cancel</button>
+        <button type="submit" class="cs-btn cs-btn-primary" data-testid="connect-btn">Connect</button>
+      </div>
+      <p class="win-modal-err" data-testid="modal-error" hidden></p>
+    </form>
+  </dialog>
+
+  <script type="module" src="/win/win_app.js"></script>
+</body>
+</html>
