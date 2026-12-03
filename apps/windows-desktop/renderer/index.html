@@ -43,7 +43,7 @@
             <span id="sidebar-client-text">远控窗口未连接</span>
           </div>
         </div>
-        <div class="hint-text">关闭主窗口将自动安全停止本机共享并清理进程</div>
+        <div class="hint-text" id="sidebar-tray-hint">共享运行中关闭主窗口将最小化到系统托盘后台常驻，可通过托盘菜单彻底退出</div>
       </div>
     </aside>
 
@@ -52,31 +52,45 @@
       <section class="tab-panel active" id="panel-host">
         <header class="panel-header">
           <div>
-            <h1>共享本机（作为被控电脑）</h1>
-            <p class="subtitle">开启后，其他校园网 Windows 电脑或安卓手机 App 可直连操控本机（自动绕开代理/TUN 虚拟网卡）</p>
+            <div class="header-title-row">
+              <h1>共享本机（作为被控电脑）</h1>
+              <span class="badge badge-warn" id="host-elevation-pill">⚠️ 普通权限（操作管理员软件/UAC时可能受限）</span>
+            </div>
+            <p class="subtitle">开启后，其他校园网 Windows 电脑或安卓手机 App 可使用固定 PIN 随时直连操控本机（自动绕开代理/TUN 虚拟网卡）</p>
           </div>
           <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-restart-admin">以管理员权限重启</button>
             <button type="button" class="btn btn-primary btn-lg" id="btn-host-toggle">开启远程共享</button>
           </div>
         </header>
 
         <div class="grid-2">
           <div class="card">
-            <div class="card-title">配对连接信息</div>
+            <div class="card-title">配对连接信息与固定 PIN</div>
+
+            <div class="pin-banner">
+              <div>
+                <div class="pin-label">本机固定 6 位连接码（PIN · 已本地持久化）</div>
+                <div class="pin-value" id="host-pin">------</div>
+              </div>
+              <div class="pin-actions-col">
+                <div class="pin-btn-row">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-pin">复制 PIN</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-regen-pin">随机重置 PIN</button>
+                </div>
+                <div class="pin-edit-row">
+                  <input type="text" id="host-pin-input" class="input input-sm mono" maxlength="6" inputmode="numeric" placeholder="自定义6位数字" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-set-pin">保存 PIN</button>
+                </div>
+              </div>
+            </div>
+
             <div id="host-idle-box" class="empty-box">
               <div class="empty-title">尚未开启共享</div>
-              <div class="empty-desc">点击右上角“开启远程共享”，即刻生成 6 位连接码与安卓扫码直连二维码。</div>
+              <div class="empty-desc">已绑定固定连接码（已配对手机重连无需重新扫码）；点击右上角“开启远程共享”立即对外提供服务。</div>
             </div>
 
             <div id="host-active-box" hidden>
-              <div class="pin-banner">
-                <div>
-                  <div class="pin-label">本机 6 位连接码（PIN）</div>
-                  <div class="pin-value" id="host-pin">------</div>
-                </div>
-                <button type="button" class="btn btn-secondary" id="btn-copy-pin">复制 PIN</button>
-              </div>
-
               <div class="kv-list" id="host-endpoints"></div>
 
               <div class="uri-row">
@@ -97,7 +111,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">共享参数设置（开启前可调整）</div>
+          <div class="card-title">共享参数与常驻守护设置</div>
           <div class="form-grid-4">
             <label class="field">
               <span>物理校园网卡</span>
@@ -123,6 +137,42 @@
             <label class="field checkbox-field">
               <input type="checkbox" id="host-loopback" />
               <span>允许本机 127.0.0.1 自测</span>
+            </label>
+          </div>
+
+          <div class="display-hz-bar" id="host-display-bar">
+            <div class="display-hz-info">
+              <div class="display-hz-title">
+                <span>显示器刷新率：</span>
+                <strong class="mono" id="host-display-summary">开启共享后读取实时显示器刷新率与支持档位</strong>
+              </div>
+              <div class="display-hz-warn" id="host-hz-warning" hidden></div>
+            </div>
+            <div class="display-hz-controls">
+              <select id="host-display-hz-select" class="input input-sm" disabled>
+                <option value="">-- Hz</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-apply-display-hz" disabled>应用刷新率</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-switch-hz-120" hidden>切换显示器至 120Hz</button>
+            </div>
+          </div>
+
+          <div class="daemon-prefs-row">
+            <label class="pref-toggle">
+              <input type="checkbox" id="cfg-autostart-host" checked />
+              <span>启动软件后自动开启共享</span>
+            </label>
+            <label class="pref-toggle">
+              <input type="checkbox" id="cfg-minimize-tray" checked />
+              <span>关闭主窗口最小化到系统托盘</span>
+            </label>
+            <label class="pref-toggle">
+              <input type="checkbox" id="cfg-launch-login" />
+              <span>开机自启（后台静默启动）</span>
+            </label>
+            <label class="pref-toggle" title="仅在当前处于管理员模式时可用，通过 Windows 任务计划程序实现开机免 UAC 管理员自启">
+              <input type="checkbox" id="cfg-elevated-autostart" />
+              <span>高权限免 UAC 自启（管理员模式）</span>
             </label>
           </div>
 

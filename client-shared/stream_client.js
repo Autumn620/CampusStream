@@ -20,6 +20,7 @@ export class StreamClient {
     onDisplayChanged = null,
     onClipboardData = null,
     onClipboardAck = null,
+    onFrameRendered = null,
     onHudUpdate = null,
     onError = null,
     onClose = null,
@@ -36,6 +37,7 @@ export class StreamClient {
       onDisplayChanged,
       onClipboardData,
       onClipboardAck,
+      onFrameRendered,
       onHudUpdate,
       onError,
       onClose,
@@ -56,6 +58,7 @@ export class StreamClient {
     this.activeDisplay = null;
     this.displays = [];
     this.presets = [];
+    this.hostIsAdminElevated = false;
 
     this._clockTimer = null;
     this._telemetryTimer = null;
@@ -185,6 +188,7 @@ export class StreamClient {
 
     const wasFirst = this._lastRendered === null;
     this._lastRendered = ev;
+    this.callbacks.onFrameRendered?.(ev);
     if (wasFirst) {
       this.callbacks.onHudUpdate?.(this.getHudSnapshot());
     }
@@ -226,6 +230,7 @@ export class StreamClient {
     this.activeDisplay = null;
     this.displays = [];
     this.presets = [];
+    this.hostIsAdminElevated = false;
     const curMode = this.metrics.decoderMode;
     this.metrics = {
       framesReceived: 0,
@@ -366,6 +371,7 @@ export class StreamClient {
           this.presets = msg.presets || [];
           this.activeDisplay = msg.activeDisplay || null;
           this.activePreset = msg.activePreset || null;
+          this.hostIsAdminElevated = Boolean(msg.isAdminElevated);
 
           this._startLoops();
           this.callbacks.onAuthOk?.(msg);
@@ -482,6 +488,17 @@ export class StreamClient {
       this.activeDisplay = msg.displayId || this.activeDisplay;
       this.activePreset = msg.preset || this.activePreset;
       this.worker?.postMessage({ type: 'reset' });
+      this.callbacks.onDisplayChanged?.(msg);
+      return;
+    }
+
+    if (msg.type === 'display_refresh_changed') {
+      if (Array.isArray(msg.displays)) {
+        this.displays = msg.displays;
+      }
+      if (msg.displayId) {
+        this.activeDisplay = msg.displayId;
+      }
       this.callbacks.onDisplayChanged?.(msg);
       return;
     }

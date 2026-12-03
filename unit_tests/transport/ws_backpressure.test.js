@@ -432,4 +432,118 @@ describe('transport/ws_media & auth (TCP_NODELAY, queue-depth=1 stale-frame drop
     assert.equal(customHub.highWatermarkBytes, 16 * 1024);
     await customHub.close();
   });
+
+  it('renews AuthManager sessionTtlMs via sliding expiration on active validateToken while expiring idle tokens', () => {
+    let now = 100_000;
+    const auth = new AuthManager({
+      pin: '246810',
+      sessionTtlMs: 10_000,
+      nowFn: () => now,
+    });
+
+    const loginActive = auth.authenticatePin('246810', '10.21.35.10');
+    const loginIdle = auth.authenticatePin('246810', '10.21.35.11');
+    assert.equal(loginActive.ok, true);
+    assert.equal(loginIdle.ok, true);
+    assert.equal(loginActive.expiresAtMs, 110_000);
+
+    // Heartbeat active session every 6s well past initial 10s TTL (to t = 124s)
+    now += 6_000; // 106_000
+    const s1 = auth.validateToken(loginActive.sessionToken);
+    assert.ok(s1);
+    assert.equal(s1.expiresAtMs, 116_000);
+
+    now += 6_000; // 112_000 (> initial 110_000!)
+    // Idle token was never validated so it must expire
+    assert.equal(auth.validateToken(loginIdle.sessionToken), null);
+    // Active token was renewed to 116_000 so it remains valid and renews to 122_000
+    const s2 = auth.validateToken(loginActive.sessionToken);
+    assert.ok(s2);
+    assert.equal(s2.expiresAtMs, 122_000);
+
+    // Revoking active token immediately invalidates it
+    assert.equal(auth.revokeToken(loginActive.sessionToken), true);
+    assert.equal(auth.validateToken(loginActive.sessionToken), null);
+
+    // slidingSession: false enforces fixed non-sliding TTL
+    const fixedAuth = new AuthManager({
+      pin: '246810',
+      sessionTtlMs: 10_000,
+      slidingSession: false,
+      nowFn: () => now,
+    });
+    const fixedLogin = fixedAuth.authenticatePin('246810', '10.21.35.12');
+    now += 6_000;
+    const fixedCheck = fixedAuth.validateToken(fixedLogin.sessionToken);
+    assert.ok(fixedCheck);
+    assert.equal(fixedCheck.expiresAtMs, fixedLogin.expiresAtMs);
+    now += 4_000;
+    assert.equal(fixedAuth.validateToken(fixedLogin.sessionToken), null);
+  });
+
+  it('flushes WssClientSession via setImmediate when bufferedAmount <= highWatermarkBytes', async () => {
+    const sentSeqs = [];
+    let pendingCb = null;
+    const fakeWs = {
+      readyState: WebSocket.OPEN,
+      bufferedAmount: 0,
+      on() {},
+      once() {},
+      send(buf, opts, cb) {
+        sentSeqs.push(decodeCrPacket(buf).seq);
+        if (typeof cb === 'function') pendingCb = cb;
+      },
+      close() {},
+    };
+
+    const session = new WssClientSession({
+      ws: fakeWs,
+      req: {},
+      remoteIp: '127.0.0.1',
+      authTimeoutMs: 0,
+      highWatermarkBytes: 64 * 1024,
+      maxVideoQueue: 12,
+    });
+    session.markAuthenticated({ token: 'tok', clientId: 'c-imm' }, 'wss');
+
+    const mkFrame = (seq) =>
+      encodeCrVideoPacket({
+        seq,
+        width: 1920,
+        height: 1080,
+        fps: 120,
+        presetId: 'max',
+        isKeyframe: seq === 1,
+        payload: Buffer.alloc(64, seq),
+      });
+
+    assert.equal(session.enqueueVideo(mkFrame(1), { isKeyframe: true }), true);
+    assert.equal(session.enqueueVideo(mkFrame(2), { isKeyframe: false }), false);
+    assert.equal(session._drainTimer, null);
+
+    // Complete frame 1 -> frame 2 starts sending immediately
+    const cb1 = pendingCb;
+    pendingCb = null;
+    cb1();
+    assert.deepEqual(sentSeqs, [1, 2]);
+
+    // Queue frame 3 while _sendBusy is true, then clear _sendBusy and trigger _scheduleDrainTimer()
+    // Since bufferedAmount <= highWatermarkBytes, _drainImmediate (setImmediate) is armed, NOT _drainTimer
+    assert.equal(session.enqueueVideo(mkFrame(3), { isKeyframe: false }), false);
+    session._sendBusy = false;
+    pendingCb = null;
+    session._scheduleDrainTimer();
+    assert.equal(session._drainTimer, null);
+    assert.ok(session._drainImmediate, 'Expected _drainImmediate to be armed when bufferedAmount <= highWatermarkBytes');
+
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(sentSeqs, [1, 2, 3]);
+
+    // Complete frame 3 and queue frame 4 while _sendBusy was temporarily true
+    session.enqueueVideo(mkFrame(4), { isKeyframe: false });
+    pendingCb();
+    assert.deepEqual(sentSeqs, [1, 2, 3, 4]);
+
+    session.dispose();
+  });
 });

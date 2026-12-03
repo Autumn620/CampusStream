@@ -23,6 +23,12 @@ DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
 ERROR_INSUFFICIENT_BUFFER = 122
 DXGI_ERROR_NOT_FOUND = -2005270526  # 0x887A0002 signed 32-bit
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
+DM_DISPLAYFREQUENCY = 0x00400000
+CDS_UPDATEREGISTRY = 0x00000001
+CDS_TEST = 0x00000002
+CDS_RESET = 0x40000000
+DISP_CHANGE_SUCCESSFUL = 0
+DISP_CHANGE_RESTART = 1
 
 
 class LUID(ctypes.Structure):
@@ -234,6 +240,15 @@ _user32.EnumDisplaySettingsW.argtypes = [
     ctypes.POINTER(DEVMODEW),
 ]
 _user32.EnumDisplaySettingsW.restype = wintypes.BOOL
+
+_user32.ChangeDisplaySettingsExW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.POINTER(DEVMODEW),
+    wintypes.HWND,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+]
+_user32.ChangeDisplaySettingsExW.restype = wintypes.LONG
 
 _user32.EnumDisplayMonitors.argtypes = [
     wintypes.HDC,
@@ -475,6 +490,25 @@ def _enum_monitors_and_dpi() -> dict[str, dict[str, Any]]:
     return monitors
 
 
+def _enum_supported_hz(dev_name: str, width: int, height: int, bpp: int) -> list[int]:
+    if not dev_name or width <= 0 or height <= 0:
+        return []
+    hz_set: set[int] = set()
+    mode_idx = 0
+    while True:
+        dm = DEVMODEW()
+        dm.dmSize = ctypes.sizeof(DEVMODEW)
+        if not _user32.EnumDisplaySettingsW(dev_name, mode_idx, ctypes.byref(dm)):
+            break
+        mode_idx += 1
+        if int(dm.dmPelsWidth) == int(width) and int(dm.dmPelsHeight) == int(height):
+            if bpp <= 0 or int(dm.dmBitsPerPel) == int(bpp):
+                freq = int(dm.dmDisplayFrequency)
+                if freq > 1:
+                    hz_set.add(freq)
+    return sorted(hz_set)
+
+
 def list_displays(include_detached: bool = False) -> list[dict[str, Any]]:
     """Enumerate Windows displays fusing Win32 GDI, Monitor DPI, DisplayConfig, and DXGI."""
     ensure_per_monitor_dpi_aware()
@@ -527,6 +561,18 @@ def list_displays(include_detached: bool = False) -> list[dict[str, Any]]:
         work_rect = mon_info.get("workRect", dict(rect))
         hz = int(dm.dmDisplayFrequency) if has_mode else 0
         hz_exact = float(qdc_info.get("hzExact") or hz)
+        supported_hz = (
+            _enum_supported_hz(
+                dev_name,
+                int(dm.dmPelsWidth),
+                int(dm.dmPelsHeight),
+                int(dm.dmBitsPerPel),
+            )
+            if has_mode
+            else []
+        )
+        if hz > 1 and hz not in supported_hz and not supported_hz:
+            supported_hz = [hz]
         friendly_name = qdc_info.get("friendlyName") or mon_string or dev_name
 
         displays.append(
@@ -539,6 +585,7 @@ def list_displays(include_detached: bool = False) -> list[dict[str, Any]]:
                 "scale": float(mon_info.get("scale", 1.0)),
                 "hz": hz,
                 "hzExact": hz_exact,
+                "supportedHz": supported_hz,
                 "isPrimary": bool(is_primary or mon_info.get("isPrimaryMonitor", False)),
                 "attached": attached,
                 "adapterName": dd.DeviceString.strip(),
@@ -563,3 +610,97 @@ def get_display_by_id(display_id: str | None = None) -> dict[str, Any]:
         if d["id"].lower() == display_id.strip().lower():
             return d
     raise KeyError(f"Display '{display_id}' not found among active displays: {[d['id'] for d in displays]}")
+
+
+def _change_display_settings_ex(dev_name: str, dm: DEVMODEW, flags: int) -> int:
+    return int(_user32.ChangeDisplaySettingsExW(dev_name, ctypes.byref(dm), None, flags, None))
+
+
+def _parse_hz_arg(hz: Any) -> int:
+    if isinstance(hz, bool) or hz is None:
+        raise ValueError(f"hz must be a positive integer, got {hz!r}")
+    if isinstance(hz, float):
+        if not hz.is_integer():
+            raise ValueError(f"hz must be an integer, got {hz!r}")
+        target = int(hz)
+    elif isinstance(hz, int):
+        target = int(hz)
+    elif isinstance(hz, str):
+        s = hz.strip()
+        if not s:
+            raise ValueError("hz must not be empty")
+        target = int(s)
+    else:
+        raise ValueError(f"hz must be a positive integer, got {hz!r}")
+    if target <= 0:
+        raise ValueError(f"hz must be > 0, got {target}")
+    return target
+
+
+def set_display_refresh_rate(display_id: str | None, hz: int) -> dict[str, Any]:
+    """Safely switch display refresh rate within supportedHz without altering resolution."""
+    target_hz = _parse_hz_arg(hz)
+    disp = get_display_by_id(display_id)
+    supported = list(disp.get("supportedHz") or [])
+    if target_hz not in supported:
+        raise ValueError(
+            f"Unsupported refresh rate {target_hz} Hz for '{disp['id']}' "
+            f"({disp['rect']['width']}x{disp['rect']['height']}); supportedHz={supported}"
+        )
+
+    dev_name = disp["id"]
+    dm = DEVMODEW()
+    dm.dmSize = ctypes.sizeof(DEVMODEW)
+    if not _user32.EnumDisplaySettingsW(dev_name, ENUM_CURRENT_SETTINGS, ctypes.byref(dm)):
+        raise RuntimeError(f"EnumDisplaySettingsW failed for '{dev_name}'")
+
+    orig_w = int(dm.dmPelsWidth)
+    orig_h = int(dm.dmPelsHeight)
+    orig_hz = int(dm.dmDisplayFrequency)
+
+    if orig_hz == target_hz:
+        return {
+            "ok": True,
+            "displayId": dev_name,
+            "hz": target_hz,
+            "previousHz": orig_hz,
+            "width": orig_w,
+            "height": orig_h,
+            "changed": False,
+            "restartRequired": False,
+            "supportedHz": supported,
+            "display": disp,
+        }
+
+    dm.dmDisplayFrequency = target_hz
+    dm.dmFields = DM_DISPLAYFREQUENCY
+
+    rc_test = _change_display_settings_ex(dev_name, dm, CDS_TEST)
+    if rc_test not in (DISP_CHANGE_SUCCESSFUL, DISP_CHANGE_RESTART):
+        raise RuntimeError(
+            f"Display refresh rate test failed for '{dev_name}' @ {target_hz} Hz ({orig_w}x{orig_h}, rc={rc_test})"
+        )
+
+    rc_apply = _change_display_settings_ex(dev_name, dm, CDS_UPDATEREGISTRY | CDS_RESET)
+    if rc_apply not in (DISP_CHANGE_SUCCESSFUL, DISP_CHANGE_RESTART):
+        raise RuntimeError(
+            f"ChangeDisplaySettingsExW failed for '{dev_name}' @ {target_hz} Hz ({orig_w}x{orig_h}, rc={rc_apply})"
+        )
+
+    try:
+        updated_disp = get_display_by_id(dev_name)
+    except Exception:
+        updated_disp = dict(disp)
+
+    return {
+        "ok": True,
+        "displayId": dev_name,
+        "hz": target_hz,
+        "previousHz": orig_hz,
+        "width": orig_w,
+        "height": orig_h,
+        "changed": True,
+        "restartRequired": rc_apply == DISP_CHANGE_RESTART,
+        "supportedHz": supported,
+        "display": updated_disp,
+    }

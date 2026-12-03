@@ -19,6 +19,7 @@ const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 function resolvePythonLaunch(repoRoot, ipcMode, tcpPort = 0) {
   const agentScript = path.join(repoRoot, 'host-agent', 'agent.py');
   const venvPython = path.join(repoRoot, '.venv', 'Scripts', 'python.exe');
+  const fallbackVenvPython = path.join(DEFAULT_REPO_ROOT, '.venv', 'Scripts', 'python.exe');
   const ipcArgs =
     ipcMode === 'tcp'
       ? [agentScript, '--ipc-mode', 'tcp', '--tcp-port', String(tcpPort)]
@@ -26,6 +27,9 @@ function resolvePythonLaunch(repoRoot, ipcMode, tcpPort = 0) {
 
   if (fs.existsSync(venvPython)) {
     return { command: venvPython, args: ipcArgs, usesUv: false };
+  }
+  if (fs.existsSync(fallbackVenvPython)) {
+    return { command: fallbackVenvPython, args: ipcArgs, usesUv: false };
   }
   return { command: 'uv', args: ['run', '--no-sync', 'python', ...ipcArgs], usesUv: true };
 }
@@ -360,6 +364,13 @@ export class HostAgentBridge extends EventEmitter {
 
   listDisplays(includeDetached = false) {
     return this.sendCommand('list_displays', { includeDetached: Boolean(includeDetached) });
+  }
+
+  setDisplayRefreshRate(displayId = null, hz) {
+    return this.sendCommand('set_display_refresh_rate', {
+      displayId: displayId ?? null,
+      hz,
+    });
   }
 
   async startStream(options = {}) {

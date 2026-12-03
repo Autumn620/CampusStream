@@ -96,16 +96,45 @@ class HardwareVideoDecoder(
 
     fun setPacingMode(mode: PacingMode) {
         pacingMode = mode
+        val enablePacing = mode != PacingMode.IMMEDIATE
+        pacingEnabled = enablePacing
         if (!alive.get()) return
         codecHandler.post {
             if (!alive.get()) return@post
             framePacer.setMode(mode)
+            framePacer.pacingEnabled = enablePacing
             val mc = codec
-            if (mc != null) {
-                framePacer.trimToMaxDepth { idx -> releaseBufferNow(mc, idx, render = false) }
+            if (!enablePacing) {
+                stopVsyncLocked()
+                if (mc != null) {
+                    framePacer.drainImmediate(
+                        nowNs = System.nanoTime(),
+                        onRender = { idx -> releaseBufferNow(mc, idx, render = true) },
+                        onDrop = { idx -> releaseBufferNow(mc, idx, render = false) },
+                    )
+                } else {
+                    framePacer.clear {}
+                }
+            } else {
+                if (mc != null) {
+                    framePacer.trimToMaxDepth { idx -> releaseBufferNow(mc, idx, render = false) }
+                }
+                if (mc != null && surface != null) {
+                    ensureVsyncScheduled()
+                }
             }
-            if (framePacer.pacingEnabled && mc != null && surface != null) {
-                ensureVsyncScheduled()
+        }
+    }
+
+    fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(30, 120)
+        if (!alive.get()) return
+        codecHandler.post {
+            if (!alive.get()) return@post
+            framePacer.targetFps = clamped
+            if (configuredFps != clamped) {
+                configuredFps = clamped
+                surface?.let { applySurfaceFrameRate(it, clamped) }
             }
         }
     }
@@ -525,10 +554,23 @@ class HardwareVideoDecoder(
     }
 
     private fun applySurfaceFrameRate(targetSurface: Surface, fps: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && targetSurface.isValid) {
+        if (!targetSurface.isValid) return
+        val rate = fps.toFloat().coerceIn(30f, 120f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
                 targetSurface.setFrameRate(
-                    fps.toFloat().coerceIn(30f, 120f),
+                    rate,
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ALWAYS,
+                )
+                return
+            } catch (_: Exception) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                targetSurface.setFrameRate(
+                    rate,
                     Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                 )
             } catch (_: Exception) {

@@ -6,9 +6,11 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -47,6 +49,7 @@ import com.campusstream.android.storage.StreamSettings
 import com.campusstream.android.storage.StreamSettingsStore
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
+import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
@@ -82,6 +85,16 @@ class RemoteSessionActivity :
     private lateinit var hudContainer: LinearLayout
     private lateinit var txtHudMini: TextView
     private lateinit var txtHudDetailed: TextView
+
+    private lateinit var hostStatusBanner: LinearLayout
+    private lateinit var txtHostStatusBanner: TextView
+
+    private lateinit var disconnectOverlay: LinearLayout
+    private lateinit var txtDisconnectTitle: TextView
+    private lateinit var txtDisconnectReason: TextView
+    private lateinit var btnOverlayReconnect: MaterialButton
+    private lateinit var btnOverlayEditPin: TextView
+    private lateinit var btnOverlayBack: TextView
 
     private lateinit var virtualMouseBar: LinearLayout
     private lateinit var btnVmLeft: Button
@@ -140,12 +153,19 @@ class RemoteSessionActivity :
     private var userDisconnecting: Boolean = false
     private var pendingPresetPushAfterConnect: Boolean = false
     private var initialProfileSyncedOnce: Boolean = false
+    private var shownHzTipThisSession: Boolean = false
+    @Volatile private var activeStatusBannerType: String = ""
+    @Volatile private var secureDesktopShownAtMs: Long = 0L
+    private var activePinDialog: AlertDialog? = null
+    private var activeCertDialog: AlertDialog? = null
 
     private var displays: List<RemoteDisplayInfo> = emptyList()
     private var presets: List<RemotePresetInfo> = emptyList()
+    private var activeDisplayId: String? = null
     private var activePresetId: String = "ultra"
 
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val autoDismissBannerRunnable = Runnable { hideHostStatusBanner() }
     private val fadeBallRunnable = Runnable {
         if (!drawerOpen) {
             floatingBall.animate().alpha(BALL_IDLE_ALPHA).setDuration(300L).start()
@@ -204,9 +224,11 @@ class RemoteSessionActivity :
             onFrameRendered = { renderTimeNs ->
                 hasMediaCodecFrameRendered = true
                 surfaceDrawMetrics.onFrameDrawn(renderTimeNs)
+                maybeClearBannerOnVideoFrame()
             },
         )
         videoDecoder.setPacingMode(currentSettings.resolvedPacingMode())
+        videoDecoder.setTargetFps(currentSettings.fps)
 
         touchHandler = TouchInputHandler(
             onMouseAbs = { xn, yn, btn, wheel -> client?.sendMouseAbs(xn, yn, btn, wheel) },
@@ -230,6 +252,7 @@ class RemoteSessionActivity :
         applyLocalSettings(currentSettings, initial = true)
         wireVideoContainer()
         wireHudPill()
+        wireStatusAndDisconnectUi()
         wireFloatingMouseBar()
         wireFloatingBall()
         wireDrawer()
@@ -268,6 +291,16 @@ class RemoteSessionActivity :
         hudContainer = findViewById(R.id.hud_container)
         txtHudMini = findViewById(R.id.txt_hud_mini)
         txtHudDetailed = findViewById(R.id.txt_hud_detailed)
+
+        hostStatusBanner = findViewById(R.id.host_status_banner)
+        txtHostStatusBanner = findViewById(R.id.txt_host_status_banner)
+
+        disconnectOverlay = findViewById(R.id.disconnect_overlay)
+        txtDisconnectTitle = findViewById(R.id.txt_disconnect_title)
+        txtDisconnectReason = findViewById(R.id.txt_disconnect_reason)
+        btnOverlayReconnect = findViewById(R.id.btn_overlay_reconnect)
+        btnOverlayEditPin = findViewById(R.id.btn_overlay_edit_pin)
+        btnOverlayBack = findViewById(R.id.btn_overlay_back)
 
         virtualMouseBar = findViewById(R.id.virtual_mouse_bar)
         btnVmLeft = findViewById(R.id.btn_vm_left)
@@ -407,6 +440,7 @@ class RemoteSessionActivity :
         touchHandler.mouseSensitivity = currentSettings.mouseSensitivity
         touchHandler.scrollSensitivity = currentSettings.scrollSensitivity
         videoDecoder.setPacingMode(currentSettings.resolvedPacingMode())
+        videoDecoder.setTargetFps(currentSettings.fps)
         client?.autoReconnectEnabled = currentSettings.autoReconnect
         requestHighRefreshRateWindow(currentSettings.fps)
         applyHudMode(currentSettings.hudMode)
@@ -416,24 +450,179 @@ class RemoteSessionActivity :
         }
     }
 
+    private fun wireStatusAndDisconnectUi() {
+        hostStatusBanner.setOnClickListener {
+            hideHostStatusBanner()
+        }
+        btnOverlayReconnect.setOnClickListener { v ->
+            performHapticTap(v)
+            activePinDialog?.dismiss()
+            activeCertDialog?.dismiss()
+            showDisconnectOverlay(
+                title = "正在立即重连...",
+                reason = "正在尝试建立连接 ($host:$httpsPort)...",
+            )
+            client?.reconnectNow()
+        }
+        btnOverlayEditPin.setOnClickListener { v ->
+            performHapticTap(v)
+            showEditPinDialog(fromAuthError = false, message = null)
+        }
+        btnOverlayBack.setOnClickListener { v ->
+            performHapticTap(v)
+            userDisconnectAndFinish()
+        }
+    }
+
+    private fun showHostStatusBanner(text: String, autoDismissMs: Long) {
+        uiHandler.removeCallbacks(autoDismissBannerRunnable)
+        txtHostStatusBanner.text = text
+        hostStatusBanner.visibility = View.VISIBLE
+        if (autoDismissMs > 0L) {
+            uiHandler.postDelayed(autoDismissBannerRunnable, autoDismissMs)
+        }
+    }
+
+    private fun hideHostStatusBanner() {
+        uiHandler.removeCallbacks(autoDismissBannerRunnable)
+        activeStatusBannerType = ""
+        secureDesktopShownAtMs = 0L
+        hostStatusBanner.visibility = View.GONE
+    }
+
+    private fun maybeClearBannerOnVideoFrame() {
+        val bannerType = activeStatusBannerType
+        if (bannerType.isEmpty()) return
+        val shouldClear = when (bannerType) {
+            "SECURE_DESKTOP_ACTIVE" ->
+                System.currentTimeMillis() - secureDesktopShownAtMs >= 500L
+            "CAPTURE_ERROR", "STREAM_START_ERROR", "SECURE_DESKTOP_RECOVERING" -> true
+            else -> false
+        }
+        if (!shouldClear) return
+        uiHandler.post {
+            val cur = activeStatusBannerType
+            val wasSecure = cur == "SECURE_DESKTOP_ACTIVE"
+            if (cur == bannerType) {
+                hideHostStatusBanner()
+                if (wasSecure) {
+                    client?.clearSecureDesktopState()
+                    client?.requestIdr(force = true)
+                }
+            }
+        }
+    }
+
+    private fun showDisconnectOverlay(title: String, reason: String) {
+        txtDisconnectTitle.text = title
+        txtDisconnectReason.text = reason
+        disconnectOverlay.visibility = View.VISIBLE
+    }
+
+    private fun showEditPinDialog(fromAuthError: Boolean, message: String?) {
+        if (isFinishing || isDestroyed) return
+        activePinDialog?.dismiss()
+        val padPx = (18 * resources.displayMetrics.density).toInt()
+        val et = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "输入电脑端当前 6 位数字 PIN"
+            setText(if (fromAuthError) "" else pin)
+            setSelection(text?.length ?: 0)
+        }
+        val container = FrameLayout(this).apply {
+            setPadding(padPx, padPx / 2, padPx, 0)
+            addView(et)
+        }
+        val title = if (fromAuthError) "PIN 码验证失败" else "修改连接 PIN 码"
+        val bodyMsg = message?.takeIf { it.isNotBlank() }?.let {
+            "$it\n请输入电脑端 CampusStream 当前显示的 6 位 PIN 码："
+        } ?: "请输入电脑端 CampusStream 当前显示的 6 位 PIN 码："
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(bodyMsg)
+            .setView(container)
+            .setPositiveButton("保存并重连", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val newPin = et.text?.toString()?.trim().orEmpty()
+                if (newPin.length < 4) {
+                    Toast.makeText(this, "请输入至少 4 位有效 PIN 码", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                pin = newPin
+                persistDevicePreference(preferUdp)
+                dlg.dismiss()
+                showDisconnectOverlay(
+                    title = "正在使用新 PIN 重连...",
+                    reason = "正在校验新 PIN 并恢复桌面...",
+                )
+                client?.reconnectNow(newPin = newPin)
+            }
+        }
+        activePinDialog = dlg
+        dlg.show()
+    }
+
+    private fun showCertMismatchDialog(expectedSha256: String?, actualSha256: String?) {
+        if (isFinishing || isDestroyed) return
+        activeCertDialog?.dismiss()
+        val oldShort = expectedSha256?.take(12)?.ifEmpty { "--" } ?: "--"
+        val newShort = actualSha256?.take(12)?.ifEmpty { "--" } ?: "--"
+        val msg = "检测到的主机 TLS 证书指纹与本地记录不一致（常见于电脑切换 Wi-Fi 或重新生成证书）。\n\n" +
+            "原指纹: $oldShort…\n新指纹: $newShort…\n\n是否信任该主机新证书并立即重连？"
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("主机证书指纹已变更")
+            .setMessage(msg)
+            .setPositiveButton("信任主机新证书并重连") { _, _ ->
+                certSha256 = ""
+                persistDevicePreference(preferUdp)
+                showDisconnectOverlay(
+                    title = "正在信任新证书并重连...",
+                    reason = "正在更新主机指纹并恢复桌面...",
+                )
+                client?.reconnectNow(clearExpectedCert = true)
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        activeCertDialog = dlg
+        dlg.show()
+    }
+
     private fun requestHighRefreshRateWindow(targetFps: Int = 60) {
         try {
-            @Suppress("DEPRECATION")
-            val modes = windowManager.defaultDisplay?.supportedModes ?: return
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display ?: @Suppress("DEPRECATION") windowManager.defaultDisplay
+            } else {
+                @Suppress("DEPRECATION") windowManager.defaultDisplay
+            } ?: return
+            val currentMode = disp.mode
+            val allModes = disp.supportedModes ?: return
+            val sameSizeModes = allModes.filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }.ifEmpty { allModes.toList() }
+
             val desired = targetFps.coerceIn(30, 120).toFloat()
             val isHarmonic: (Float) -> Boolean = { rate ->
                 val mod = rate % desired
                 rate >= desired - 0.5f && (mod < 1.5f || desired - mod < 1.5f)
             }
-            val best = modes
+            val best = sameSizeModes
                 .filter { isHarmonic(it.refreshRate) }
                 .maxByOrNull { it.refreshRate }
-                ?: modes.filter { it.refreshRate >= 59.5f }.maxByOrNull { it.refreshRate }
+                ?: sameSizeModes.filter { it.refreshRate >= desired - 0.5f }.minByOrNull { it.refreshRate }
+                ?: sameSizeModes.maxByOrNull { it.refreshRate }
                 ?: return
             val lp = window.attributes
-            lp.preferredDisplayModeId = best.modeId
-            lp.preferredRefreshRate = best.refreshRate
-            window.attributes = lp
+            if (lp.preferredDisplayModeId != best.modeId || lp.preferredRefreshRate != best.refreshRate) {
+                lp.preferredDisplayModeId = best.modeId
+                lp.preferredRefreshRate = best.refreshRate
+                window.attributes = lp
+            }
         } catch (_: Exception) {
         }
     }
@@ -942,7 +1131,11 @@ class RemoteSessionActivity :
             } else {
                 pushPresetToHost(saved)
             }
-            Toast.makeText(this, "已应用串流设置", Toast.LENGTH_SHORT).show()
+            val curDisp = displays.find { it.id == activeDisplayId }
+                ?: displays.find { it.isPrimary }
+                ?: displays.firstOrNull()
+            val hzTip = StreamSettings.buildDisplayHzMismatchTip(saved.fps, curDisp)
+            Toast.makeText(this, hzTip ?: "已应用串流设置", if (hzTip != null) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
             closeDrawer()
         }
     }
@@ -997,7 +1190,10 @@ class RemoteSessionActivity :
             Toast.makeText(this, "当前主机仅有一个可用显示器", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = displays.map { "${it.name} (${it.width}x${it.height})" }.toTypedArray()
+        val labels = displays.map {
+            if (it.hz > 0) "${it.name} (${it.width}x${it.height} @ ${it.hz}Hz)"
+            else "${it.name} (${it.width}x${it.height})"
+        }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("切换远控屏幕")
             .setItems(labels) { _, idx ->
@@ -1128,9 +1324,12 @@ class RemoteSessionActivity :
     ) {
         this.displays = displays
         this.presets = presets
+        this.activeDisplayId = activeDisplayId
         this.activePresetId = activePresetId
         this.activeTransportName = transport.lowercase()
-        this.preferUdp = activeTransportName == "udp"
+        if (client?.isAutoFallbackActive != true) {
+            this.preferUdp = activeTransportName == "udp"
+        }
         if (!observedCertSha256.isNullOrEmpty()) {
             this.certSha256 = observedCertSha256
         }
@@ -1155,21 +1354,54 @@ class RemoteSessionActivity :
                 pushPresetToHost(currentSettings)
             }
         }
+        val activeDisplay = displays.find { it.id == activeDisplayId }
+            ?: displays.find { it.isPrimary }
+            ?: displays.firstOrNull()
+        val hzTip = StreamSettings.buildDisplayHzMismatchTip(currentSettings.fps, activeDisplay)
         runOnUiThread {
+            disconnectOverlay.visibility = View.GONE
+            activePinDialog?.dismiss()
+            activeCertDialog?.dismiss()
             touchHandler.reassertStickyModifiers()
             txtDrawerHost.text = hostName
             val badge = "${transport.uppercase()} · 已连接"
             txtDrawerConnBadge.text = badge
             txtHudMini.text = "${transport.uppercase()} · 已连接 $hostName"
             txtHudDetailed.text = "${transport.uppercase()} · 已连接 $hostName"
+            if (hzTip != null && !shownHzTipThisSession) {
+                shownHzTipThisSession = true
+                Toast.makeText(this, hzTip, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override fun onPresetDetailsChanged(
+        presetId: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateKbps: Int,
+        codec: String,
+        rc: String,
+        gopSeconds: Int,
+        fecPercent: Int,
+    ) {
+        activePresetId = presetId
+        if (fps > 0) {
+            videoDecoder.setTargetFps(fps)
+            runOnUiThread {
+                requestHighRefreshRateWindow(fps)
+            }
         }
     }
 
     override fun onTransportChanged(transport: String, autoFallback: Boolean) {
         val nextLower = transport.lowercase()
         activeTransportName = nextLower
-        preferUdp = nextLower == "udp"
-        persistDevicePreference(preferUdp)
+        if (!autoFallback) {
+            preferUdp = nextLower == "udp"
+            persistDevicePreference(preferUdp)
+        }
         runOnUiThread {
             txtDrawerConnBadge.text = "${transport.uppercase()} · 已切换"
         }
@@ -1177,16 +1409,89 @@ class RemoteSessionActivity :
 
     override fun onReconnecting(attempt: Int, maxAttempts: Int, delayMs: Long) {
         runOnUiThread {
-            val msg = "重连中 ($attempt/$maxAttempts)..."
+            val msg = "自动重连中 ($attempt/$maxAttempts)..."
             txtHudMini.text = msg
             txtHudDetailed.text = msg
             txtDrawerConnBadge.text = msg
+            showDisconnectOverlay(
+                title = "网络波动 · 自动重连中 ($attempt/$maxAttempts)",
+                reason = String.format(Locale.US, "正在保持会话配置，%.1fs 后尝试重新连接...", delayMs / 1000f),
+            )
         }
     }
 
     override fun onReconnected() {
         runOnUiThread {
+            disconnectOverlay.visibility = View.GONE
             Toast.makeText(this, "网络已恢复连接", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onHostStatusEvent(statusType: String, detail: JSONObject) {
+        runOnUiThread {
+            when (statusType) {
+                "SECURE_DESKTOP_ACTIVE" -> {
+                    activeStatusBannerType = statusType
+                    secureDesktopShownAtMs = System.currentTimeMillis()
+                    showHostStatusBanner(
+                        "Windows 正在显示 UAC 安全桌面 / 锁屏，确认后自动恢复画面（不断联）",
+                        autoDismissMs = 0L,
+                    )
+                }
+                "SECURE_DESKTOP_CLEARED" -> {
+                    if (activeStatusBannerType == "SECURE_DESKTOP_ACTIVE" ||
+                        activeStatusBannerType == "SECURE_DESKTOP_RECOVERING"
+                    ) {
+                        hideHostStatusBanner()
+                    }
+                    client?.resetUdpDropWindow()
+                    client?.requestIdr(force = true)
+                }
+                "UIPI_ELEVATION_REQUIRED" -> {
+                    if (activeStatusBannerType != "SECURE_DESKTOP_ACTIVE") {
+                        activeStatusBannerType = statusType
+                        showHostStatusBanner(
+                            "目标窗口为管理员权限，请在电脑端开启「管理员模式」",
+                            autoDismissMs = 6000L,
+                        )
+                    }
+                }
+                "CAPTURE_ERROR", "STREAM_START_ERROR", "SECURE_DESKTOP_RECOVERING" -> {
+                    if (activeStatusBannerType != "SECURE_DESKTOP_ACTIVE") {
+                        activeStatusBannerType = statusType
+                        showHostStatusBanner(
+                            "电脑画面采集正在恢复...",
+                            autoDismissMs = 5000L,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onAuthError(code: String, message: String) {
+        if (userDisconnecting) return
+        runOnUiThread {
+            showDisconnectOverlay(
+                title = "重连已暂停 / 认证失败",
+                reason = message,
+            )
+            if (code == "ERR_INVALID_PIN" || code == "ERR_PIN_EXPIRED") {
+                showEditPinDialog(fromAuthError = true, message = message)
+            } else {
+                Toast.makeText(this, "认证失败: $message", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override fun onCertMismatch(expectedSha256: String?, actualSha256: String?, message: String) {
+        if (userDisconnecting) return
+        runOnUiThread {
+            showDisconnectOverlay(
+                title = "主机证书指纹已变更",
+                reason = "电脑端可能切换了网络或重新生成了证书，请确认信任后重连",
+            )
+            showCertMismatchDialog(expectedSha256, actualSha256)
         }
     }
 
@@ -1206,6 +1511,7 @@ class RemoteSessionActivity :
     }
 
     override fun onDisplayChanged(displayId: String, presetId: String?) {
+        activeDisplayId = displayId
         if (presetId != null) activePresetId = presetId
         runOnUiThread {
             Toast.makeText(this, "已切换显示器: $displayId", Toast.LENGTH_SHORT).show()
@@ -1293,8 +1599,38 @@ class RemoteSessionActivity :
     override fun onDisconnected(reason: String) {
         if (userDisconnecting) return
         runOnUiThread {
-            Toast.makeText(this, "连接已断开: $reason", Toast.LENGTH_SHORT).show()
-            finish()
+            txtHudMini.text = "已断开"
+            txtHudDetailed.text = "连接已断开: $reason"
+            txtDrawerConnBadge.text = "已断开"
+            showDisconnectOverlay(
+                title = "重连已暂停 / 网络已断开",
+                reason = reason,
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hideSystemBars()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        val c = client
+        c?.setAppInBackground(false)
+        if (!userDisconnecting &&
+            c != null &&
+            !c.isConnected &&
+            !c.isConnecting &&
+            !c.isAuthRejected &&
+            !c.isCertMismatchPending
+        ) {
+            showDisconnectOverlay(
+                title = "正在恢复连接...",
+                reason = "已回到前台，正在重新建立桌面连接...",
+            )
+            c.reconnectNow()
         }
     }
 
@@ -1304,8 +1640,17 @@ class RemoteSessionActivity :
         touchHandler.releaseAllVirtualButtons()
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            client?.setAppInBackground(true)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        activePinDialog?.dismiss()
+        activeCertDialog?.dismiss()
         uiHandler.removeCallbacksAndMessages(null)
         touchHandler.clearStickyModifiers()
         touchHandler.releaseAllVirtualButtons()

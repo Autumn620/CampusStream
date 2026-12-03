@@ -85,12 +85,15 @@ def test_agent_stdio_e2e_crpc_lifecycle() -> None:
         _send_cmd(proc.stdin, {"id": 1, "cmd": "ping"})
         r1 = _wait_for_rpc(proc.stdout, 1, videos, audios, statuses)
         assert r1["ok"] is True and r1["result"]["pong"] is True
+        assert isinstance(r1["result"]["isAdminElevated"], bool)
 
         # 2. list_displays
         _send_cmd(proc.stdin, {"id": 2, "cmd": "list_displays"})
         r2 = _wait_for_rpc(proc.stdout, 2, videos, audios, statuses)
         assert r2["ok"] is True
+        assert isinstance(r2["result"]["isAdminElevated"], bool)
         assert len(r2["result"]["displays"]) >= 1
+        assert isinstance(r2["result"]["displays"][0]["supportedHz"], list)
         assert len(r2["result"]["presets"]) >= 4
 
         # 3. start_stream(testpattern + synthetic audio)
@@ -279,3 +282,27 @@ def test_agent_tcp_large_1mib_clipboard_latency_and_escaped_payload() -> None:
                 set_clipboard(orig_clip["text"])
             except Exception:
                 pass
+
+
+def test_crpc_writer_high_watermark_24_and_idr_cooldown() -> None:
+    import io
+
+    sys.path.insert(0, str(PROJECT_ROOT / "host-agent"))
+    from agent import CrpcWriter, HostAgent
+
+    writer = CrpcWriter(io.BytesIO())
+    try:
+        assert writer._high_watermark == 24
+        agent = HostAgent(writer)
+        try:
+            called = {"n": 0}
+            agent.video_engine.request_idr = lambda: called.__setitem__("n", called["n"] + 1) or {"ok": True}  # type: ignore[method-assign]
+            agent.video_engine._streaming = True
+            agent._schedule_idr_on_drop()
+            agent._schedule_idr_on_drop()
+            time.sleep(0.05)
+            assert called["n"] == 1
+        finally:
+            agent.cleanup()
+    finally:
+        writer.close()

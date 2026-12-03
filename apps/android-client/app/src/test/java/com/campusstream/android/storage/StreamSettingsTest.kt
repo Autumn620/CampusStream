@@ -1,8 +1,12 @@
 package com.campusstream.android.storage
 
 import com.campusstream.android.net.CampusStreamClient
+import com.campusstream.android.net.RemoteDisplayInfo
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -89,12 +93,78 @@ class StreamSettingsTest {
 
     @Test
     fun reconnectBackoffAndUdpFallbackConstantsMatchContract() {
-        assertEquals(5, CampusStreamClient.MAX_RECONNECT_ATTEMPTS)
-        assertEquals(5, CampusStreamClient.UDP_FALLBACK_DROP_THRESHOLD)
+        assertEquals(12, CampusStreamClient.MAX_RECONNECT_ATTEMPTS)
+        assertEquals(8, CampusStreamClient.UDP_FALLBACK_DROP_THRESHOLD)
         assertEquals(5_000L, CampusStreamClient.UDP_FALLBACK_WINDOW_MS)
-        for (attempt in 1..5) {
-            val ms = CampusStreamClient.reconnectBackoffMs(attempt)
-            assertTrue("Expected 1500..3000ms for attempt $attempt, got $ms", ms in 1500L..3000L)
+        assertEquals(12_000L, CampusStreamClient.WS_HEARTBEAT_TIMEOUT_MS)
+
+        assertEquals(1200L, CampusStreamClient.reconnectBackoffMs(1))
+        assertEquals(1500L, CampusStreamClient.reconnectBackoffMs(2))
+        assertEquals(2000L, CampusStreamClient.reconnectBackoffMs(3))
+        assertEquals(3000L, CampusStreamClient.reconnectBackoffMs(4))
+        assertEquals(4000L, CampusStreamClient.reconnectBackoffMs(5))
+        for (attempt in 6..12) {
+            assertEquals(5000L, CampusStreamClient.reconnectBackoffMs(attempt))
         }
+    }
+
+    @Test
+    fun displayHzParsingAnd120FpsTipHelpersHandleNewAndLegacyPayloads() {
+        val arr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("id", "\\\\.\\DISPLAY1")
+                    .put("name", "ROG OLED 240Hz")
+                    .put("rect", JSONObject().put("width", 2560).put("height", 1440))
+                    .put("isPrimary", true)
+                    .put("hz", 60)
+                    .put("hzExact", 59.951)
+                    .put("supportedHz", JSONArray().put(120).put(60).put(240).put(120))
+            )
+            .put(
+                JSONObject()
+                    .put("displayId", "disp2")
+                    .put("name", "Legacy Monitor")
+                    .put("width", 1920)
+                    .put("height", 1080)
+                    .put("isPrimary", false)
+            )
+
+        val parsed = CampusStreamClient.parseDisplays(arr)
+        assertEquals(2, parsed.size)
+
+        val d1 = parsed[0]
+        assertEquals("\\\\.\\DISPLAY1", d1.id)
+        assertEquals(2560, d1.width)
+        assertEquals(1440, d1.height)
+        assertEquals(60, d1.hz)
+        assertEquals(59.951, d1.hzExact, 0.0001)
+        assertEquals(listOf(60, 120, 240), d1.supportedHz)
+
+        val d2 = parsed[1]
+        assertEquals("disp2", d2.id)
+        assertEquals(1920, d2.width)
+        assertEquals(1080, d2.height)
+        assertEquals(0, d2.hz)
+        assertEquals(0.0, d2.hzExact, 0.0001)
+        assertTrue(d2.supportedHz.isEmpty())
+
+        val s120 = StreamSettings(fps = 120).normalized()
+        assertEquals(120, s120.fps)
+        assertTrue(120 in StreamSettings.ALLOWED_FPS)
+
+        val tipUpgradeable = StreamSettings.buildDisplayHzMismatchTip(120, d1)
+        assertNotNull(tipUpgradeable)
+        assertTrue(tipUpgradeable!!.contains("60Hz"))
+        assertTrue(tipUpgradeable.contains("120Hz"))
+
+        val fixed60 = RemoteDisplayInfo("d3", "60Hz", 1920, 1080, true, hz = 60, supportedHz = listOf(60))
+        val tipCapped = StreamSettings.buildDisplayHzMismatchTip(120, fixed60)
+        assertNotNull(tipCapped)
+        assertTrue(tipCapped!!.contains("60Hz"))
+
+        val matched120 = d1.copy(hz = 120, hzExact = 120.0)
+        assertNull(StreamSettings.buildDisplayHzMismatchTip(120, matched120))
+        assertNull(StreamSettings.buildDisplayHzMismatchTip(120, d2))
     }
 }

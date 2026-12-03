@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events';
-import { performance } from 'node:perf_hooks';
 import {
   classifyIpv4Address,
   createPinnedUdpSocket,
@@ -64,6 +63,7 @@ export class UdpMediaServer extends EventEmitter {
       fecFramesProtected: 0,
       fecRecoveredChunks: 0,
       fecRecoveredFrames: 0,
+      droppedUdpStaleFrames: 0,
       udpSendErrors: 0,
       helloReceived: 0,
       keepaliveReceived: 0,
@@ -190,6 +190,21 @@ export class UdpMediaServer extends EventEmitter {
         resolvedPort = sock.localPort;
       }
 
+      try {
+        if (typeof sock.setSendBufferSize === 'function') {
+          sock.setSendBufferSize(4 * 1024 * 1024);
+        }
+      } catch {
+        // ignore OS buffer limits
+      }
+      try {
+        if (typeof sock.setRecvBufferSize === 'function') {
+          sock.setRecvBufferSize(4 * 1024 * 1024);
+        }
+      } catch {
+        // ignore OS buffer limits
+      }
+
       const verifiedIf = sock.getPinnedIfIndex();
       if (verifiedIf !== nic.ifIndex) {
         sock.close();
@@ -287,6 +302,9 @@ export class UdpMediaServer extends EventEmitter {
           routeSafety,
           fecPercent: overrideFec !== undefined ? overrideFec : this.defaultFecPercent,
           _sendChain: Promise.resolve(),
+          _pendingQueue: [],
+          _pendingVideoCount: 0,
+          _draining: false,
         };
         this._peers.set(hello.sessionToken, peer);
       } else {
@@ -403,68 +421,156 @@ export class UdpMediaServer extends EventEmitter {
     }
   }
 
-  _sendDatagramsToPeer(peer, dataChunks, parityShards) {
-    const dataCount = dataChunks.length;
-    const datagrams = parityShards.length > 0 ? [...dataChunks, ...parityShards] : dataChunks;
+  _ensurePeerQueueState(peer) {
+    if (!Array.isArray(peer._pendingQueue)) {
+      peer._pendingQueue = [];
+    }
+    if (!Number.isFinite(peer._pendingVideoCount)) {
+      peer._pendingVideoCount = 0;
+    }
+    if (typeof peer._draining !== 'boolean') {
+      peer._draining = false;
+    }
+    if (!peer._sendChain) {
+      peer._sendChain = Promise.resolve();
+    }
+  }
+
+  _sendFrameItemSync(peer, item) {
+    if (this._closed) return 0;
     this.stats.packetsSent += 1;
-    if (parityShards.length > 0) {
+    if (item.parityCount > 0) {
       this.stats.fecFramesProtected += 1;
     }
+    const { datagrams, dataCount } = item;
+    let sentCount = 0;
+    for (let i = 0; i < datagrams.length; i += 1) {
+      if (this._closed) break;
+      if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
+        sentCount += 1;
+        if (i >= dataCount) this.stats.fecShardsSent += 1;
+      }
+    }
+    return sentCount;
+  }
 
-    // Fast path for <=16 datagrams (small deltas / audio): zero async scheduling overhead
-    if (datagrams.length <= this.paceEveryDatagrams) {
-      const sendBatch = () => {
-        if (this._closed) return 0;
-        let sentCount = 0;
-        for (let i = 0; i < datagrams.length; i += 1) {
-          if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
-            sentCount += 1;
-            if (i >= dataCount) this.stats.fecShardsSent += 1;
-          }
+  async _sendFrameItem(peer, item) {
+    if (this._closed) return 0;
+    if (item.datagrams.length <= 64) {
+      return this._sendFrameItemSync(peer, item);
+    }
+    this.stats.packetsSent += 1;
+    if (item.parityCount > 0) {
+      this.stats.fecFramesProtected += 1;
+    }
+    const { datagrams, dataCount } = item;
+    let sentCount = 0;
+    for (let i = 0; i < 64; i += 1) {
+      if (this._closed) return sentCount;
+      if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
+        sentCount += 1;
+        if (i >= dataCount) this.stats.fecShardsSent += 1;
+      }
+    }
+    if (!this._closed) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    for (let i = 64; i < datagrams.length; i += 1) {
+      if (this._closed) break;
+      if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
+        sentCount += 1;
+        if (i >= dataCount) this.stats.fecShardsSent += 1;
+      }
+    }
+    return sentCount;
+  }
+
+  async _drainPeerQueue(peer) {
+    peer._draining = true;
+    try {
+      while (peer._pendingQueue.length > 0) {
+        const item = peer._pendingQueue.shift();
+        if (!item.isAudio) {
+          peer._pendingVideoCount = Math.max(0, peer._pendingVideoCount - 1);
         }
-        return sentCount;
-      };
-      peer._sendChain = peer._sendChain.then(sendBatch, sendBatch);
-      return peer._sendChain;
+        if (this._closed) {
+          item.resolve(0);
+          continue;
+        }
+        const sent = await this._sendFrameItem(peer, item);
+        item.resolve(sent);
+      }
+    } finally {
+      peer._draining = false;
+      if (this._closed && peer._pendingQueue.length > 0) {
+        while (peer._pendingQueue.length > 0) {
+          const item = peer._pendingQueue.shift();
+          item.resolve(0);
+        }
+        peer._pendingVideoCount = 0;
+      }
+    }
+  }
+
+  _sendDatagramsToPeer(peer, dataChunks, parityShards, { isKeyframe = false, isAudio = false } = {}) {
+    this._ensurePeerQueueState(peer);
+    const dataCount = dataChunks.length;
+    const parityCount = parityShards.length;
+    const datagrams = parityCount > 0 ? [...dataChunks, ...parityShards] : dataChunks;
+
+    // Fast path for <= 64 datagrams when peer queue is idle: direct synchronous send, zero timers
+    if (!peer._draining && peer._pendingQueue.length === 0 && datagrams.length <= 64) {
+      const sentCount = this._sendFrameItemSync(peer, { datagrams, dataCount, parityCount });
+      const done = Promise.resolve(sentCount);
+      peer._sendChain = done;
+      return done;
     }
 
-    // Smooth burst path (>16 datagrams): spread across up to 3x 1ms setTimeout intervals (<= 3ms cap per frame)
-    const numIntervals = Math.min(3, Math.floor((datagrams.length - 1) / this.paceEveryDatagrams));
-    const numSlices = numIntervals + 1;
-    const sliceSize = Math.ceil(datagrams.length / numSlices);
-
-    const sendPaced = async () => {
-      if (this._closed) return 0;
-      const frameStartMs = performance.now();
-      let sentCount = 0;
-      for (let s = 0; s < numSlices; s += 1) {
-        if (this._closed) break;
-        const start = s * sliceSize;
-        const end = Math.min(datagrams.length, start + sliceSize);
-        for (let i = start; i < end; i += 1) {
-          if (this._closed) break;
-          if (this._sendDatagramSafe(peer.sock, datagrams[i], peer.port, peer.ip)) {
-            sentCount += 1;
-            if (i >= dataCount) this.stats.fecShardsSent += 1;
-          }
-        }
-        if (
-          s + 1 < numSlices &&
-          !this._closed &&
-          this.maxBurstPaceMs > 0 &&
-          performance.now() - frameStartMs < this.maxBurstPaceMs
-        ) {
-          await new Promise((resolve) => {
-            const t = setTimeout(resolve, 1);
-            if (typeof t.unref === 'function') t.unref();
-          });
+    // Bounded per-peer queue behind _sendChain: drop oldest queued delta frames if >= 2 deltas queued
+    if (!isAudio && !isKeyframe) {
+      let queuedDeltaCount = 0;
+      for (let i = 0; i < peer._pendingQueue.length; i += 1) {
+        const qItem = peer._pendingQueue[i];
+        if (!qItem.isAudio && !qItem.isKeyframe) {
+          queuedDeltaCount += 1;
         }
       }
-      return sentCount;
-    };
+      while (queuedDeltaCount >= 2) {
+        const staleIdx = peer._pendingQueue.findIndex((qItem) => !qItem.isAudio && !qItem.isKeyframe);
+        if (staleIdx < 0) break;
+        const [stale] = peer._pendingQueue.splice(staleIdx, 1);
+        peer._pendingVideoCount = Math.max(0, peer._pendingVideoCount - 1);
+        queuedDeltaCount -= 1;
+        this.stats.droppedUdpStaleFrames += 1;
+        stale.resolve(0);
+      }
+    }
 
-    peer._sendChain = peer._sendChain.then(sendPaced, sendPaced);
-    return peer._sendChain;
+    let resolveItem;
+    const itemPromise = new Promise((resolve) => {
+      resolveItem = resolve;
+    });
+    peer._pendingQueue.push({
+      datagrams,
+      dataCount,
+      parityCount,
+      isKeyframe: Boolean(isKeyframe),
+      isAudio: Boolean(isAudio),
+      resolve: resolveItem,
+    });
+    if (!isAudio) {
+      peer._pendingVideoCount += 1;
+    }
+
+    if (!peer._draining) {
+      peer._draining = true;
+      peer._sendChain = peer._sendChain.then(
+        () => this._drainPeerQueue(peer),
+        () => this._drainPeerQueue(peer)
+      );
+    }
+
+    return itemPromise;
   }
 
   sendCrPacketToPeer(peer, crPacket, { isKeyframe = false, isAudio = false, fecPercent } = {}) {
@@ -489,7 +595,7 @@ export class UdpMediaServer extends EventEmitter {
       !isAudio && dataChunks.length >= 2 && effectiveFec > 0
         ? buildCrcfParityShards(dataChunks, frameId, { fecPercent: effectiveFec })
         : [];
-    return this._sendDatagramsToPeer(peer, dataChunks, parityShards);
+    return this._sendDatagramsToPeer(peer, dataChunks, parityShards, { isKeyframe, isAudio });
   }
 
   broadcastCrPacket(crPacket, { isKeyframe = false, isAudio = false, fecPercent } = {}) {
@@ -515,13 +621,22 @@ export class UdpMediaServer extends EventEmitter {
             : [];
         shardsByFec.set(effectiveFec, parityShards);
       }
-      return this._sendDatagramsToPeer(peer, dataChunks, parityShards);
+      return this._sendDatagramsToPeer(peer, dataChunks, parityShards, { isKeyframe, isAudio });
     });
   }
 
   async close() {
     if (this._closed) return;
     this._closed = true;
+    for (const peer of this._peers.values()) {
+      if (Array.isArray(peer._pendingQueue)) {
+        while (peer._pendingQueue.length > 0) {
+          const item = peer._pendingQueue.shift();
+          item.resolve(0);
+        }
+        peer._pendingVideoCount = 0;
+      }
+    }
     this._peers.clear();
 
     for (const unsub of this._unsubProbes) {

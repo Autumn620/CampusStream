@@ -26,8 +26,8 @@ from audio_capture import AudioCaptureEngine, AudioFrameEvent
 from capture_encode import VideoCaptureEngine, VideoFrameEvent
 from clipboard_win32 import ClipboardError, get_clipboard, set_clipboard
 from clock import qpc_us
-from display_win32 import get_display_by_id, list_displays
-from input_win32 import InputInjector, get_virtual_screen_rect
+from display_win32 import get_display_by_id, list_displays, set_display_refresh_rate
+from input_win32 import InputInjector, get_virtual_screen_rect, is_pid_elevated
 from presets import list_presets
 
 CRPC_MAGIC = b"CRPC"
@@ -59,7 +59,7 @@ class CrpcWriter:
     def __init__(
         self,
         out_stream: BinaryIO,
-        high_watermark: int = 16,
+        high_watermark: int = 24,
         on_video_drop: Callable[[], None] | None = None,
     ) -> None:
         self._out = out_stream
@@ -166,7 +166,7 @@ class HostAgent:
     def _schedule_idr_on_drop(self) -> None:
         now = time.monotonic()
         with self._drop_idr_lock:
-            if now - self._last_drop_idr_mono < 0.4:
+            if now - self._last_drop_idr_mono < 1.5:
                 return
             self._last_drop_idr_mono = now
 
@@ -239,7 +239,11 @@ class HostAgent:
 
     def _dispatch(self, cmd: str, req: dict[str, Any]) -> Any:
         if cmd == "ping":
-            return {"pong": True, "tsUs": qpc_us()}
+            return {
+                "pong": True,
+                "tsUs": qpc_us(),
+                "isAdminElevated": bool(is_pid_elevated(os.getpid())[0]),
+            }
 
         if cmd == "heartbeat":
             self.input_injector.heartbeat()
@@ -249,6 +253,14 @@ class HostAgent:
             return {
                 "displays": list_displays(include_detached=bool(req.get("includeDetached", False))),
                 "presets": list_presets(),
+                "isAdminElevated": bool(is_pid_elevated(os.getpid())[0]),
+            }
+
+        if cmd == "set_display_refresh_rate":
+            res = set_display_refresh_rate(req.get("displayId"), req.get("hz"))
+            return {
+                **res,
+                "displays": list_displays(include_detached=False),
             }
 
         if cmd == "start_stream":

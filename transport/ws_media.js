@@ -40,6 +40,9 @@ export class WssClientSession extends EventEmitter {
     this._awaitingKeyframeAfterDrop = false;
     this._lastIdrRequestMs = 0;
     this._drainTimer = null;
+    this._drainImmediate = null;
+    this._flushing = false;
+    this._flushRequested = false;
     this._closed = false;
 
     this.stats = {
@@ -190,7 +193,7 @@ export class WssClientSession extends EventEmitter {
       this._triggerRateLimitedIdr();
     }
 
-    if (!this._sendBusy && !this._drainTimer) {
+    if (!this._sendBusy && !this._drainTimer && !this._drainImmediate) {
       this._scheduleDrainTimer();
     }
 
@@ -215,14 +218,24 @@ export class WssClientSession extends EventEmitter {
       this.stats.droppedAudioFrames += 1;
     }
     this._audioQueue.push({ packetOrBuffer, stampSend });
-    if (!this._sendBusy && !this._drainTimer) {
+    if (!this._sendBusy && !this._drainTimer && !this._drainImmediate) {
       this._scheduleDrainTimer();
     }
     return false;
   }
 
   _scheduleDrainTimer() {
-    if (this._closed || this._drainTimer) return;
+    if (this._closed || this._drainTimer || this._drainImmediate) return;
+    if (this.ws.bufferedAmount <= this.highWatermarkBytes) {
+      this._drainImmediate = setImmediate(() => {
+        this._drainImmediate = null;
+        this._flushPending();
+      });
+      if (typeof this._drainImmediate.unref === 'function') {
+        this._drainImmediate.unref();
+      }
+      return;
+    }
     this._drainTimer = setTimeout(() => {
       this._drainTimer = null;
       this._flushPending();
@@ -249,40 +262,58 @@ export class WssClientSession extends EventEmitter {
   }
 
   _flushPending() {
-    if (this._closed || this._sendBusy || this.ws.readyState !== WebSocket.OPEN) return;
-
-    if (this.ws.bufferedAmount > this.highWatermarkBytes) {
-      this._scheduleDrainTimer();
+    if (this._flushing) {
+      this._flushRequested = true;
       return;
     }
+    this._flushing = true;
+    try {
+      do {
+        this._flushRequested = false;
+        if (this._closed || this._sendBusy || this.ws.readyState !== WebSocket.OPEN) return;
 
-    if (this._audioQueue.length > 0) {
-      const item = this._audioQueue.shift();
-      const buf = typeof item.packetOrBuffer === 'function' ? item.packetOrBuffer() : Buffer.from(item.packetOrBuffer);
-      if (item.stampSend && buf.length >= 40) {
-        stampCrSendTime(buf, hostNowUs());
-      }
-      this._sendBinaryNow(buf, 'audio');
-      return;
-    }
+        if (this.ws.bufferedAmount > this.highWatermarkBytes) {
+          this._scheduleDrainTimer();
+          return;
+        }
 
-    while (this._videoQueue.length > 0) {
-      const item = this._videoQueue.shift();
-      if (!item.isKeyframe && this._awaitingKeyframeAfterDrop) {
-        this.stats.droppedStaleFrames += 1;
-        this._needsIdr = true;
-        this._triggerRateLimitedIdr();
-        continue;
-      }
-      const buf = typeof item.packetOrBuffer === 'function' ? item.packetOrBuffer() : Buffer.from(item.packetOrBuffer);
-      if (item.stampSend && buf.length >= 40) {
-        stampCrSendTime(buf, hostNowUs());
-      }
-      this._sendBinaryNow(buf, 'video');
-      if (this._needsIdr) {
-        this._triggerRateLimitedIdr();
-      }
-      return;
+        if (this._audioQueue.length > 0) {
+          const item = this._audioQueue.shift();
+          const buf = typeof item.packetOrBuffer === 'function' ? item.packetOrBuffer() : Buffer.from(item.packetOrBuffer);
+          if (item.stampSend && buf.length >= 40) {
+            stampCrSendTime(buf, hostNowUs());
+          }
+          this._sendBinaryNow(buf, 'audio');
+          continue;
+        }
+
+        let sentVideo = false;
+        while (this._videoQueue.length > 0) {
+          const item = this._videoQueue.shift();
+          if (!item.isKeyframe && this._awaitingKeyframeAfterDrop) {
+            this.stats.droppedStaleFrames += 1;
+            this._needsIdr = true;
+            this._triggerRateLimitedIdr();
+            continue;
+          }
+          const buf = typeof item.packetOrBuffer === 'function' ? item.packetOrBuffer() : Buffer.from(item.packetOrBuffer);
+          if (item.stampSend && buf.length >= 40) {
+            stampCrSendTime(buf, hostNowUs());
+          }
+          this._sendBinaryNow(buf, 'video');
+          if (this._needsIdr) {
+            this._triggerRateLimitedIdr();
+          }
+          sentVideo = true;
+          break;
+        }
+
+        if (!sentVideo && this._audioQueue.length === 0 && this._videoQueue.length === 0) {
+          return;
+        }
+      } while (this._flushRequested && !this._sendBusy);
+    } finally {
+      this._flushing = false;
     }
   }
 
@@ -297,6 +328,10 @@ export class WssClientSession extends EventEmitter {
     if (this._drainTimer) {
       clearTimeout(this._drainTimer);
       this._drainTimer = null;
+    }
+    if (this._drainImmediate) {
+      clearImmediate(this._drainImmediate);
+      this._drainImmediate = null;
     }
     this._videoQueue = [];
     this._audioQueue = [];

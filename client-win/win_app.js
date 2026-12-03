@@ -109,6 +109,13 @@ const btnConnectModal = document.querySelector('[data-testid="btn-connect-modal"
 const btnReconnect = document.querySelector('[data-testid="reconnect-btn"]');
 const btnDisconnect = document.querySelector('[data-testid="btn-disconnect"]');
 const toastEl = document.querySelector('[data-testid="win-toast"]');
+const hostBannerEl = document.querySelector('[data-testid="win-host-banner"]');
+const hostBannerIconEl = document.querySelector('[data-testid="win-host-banner-icon"]');
+const hostBannerTextEl = document.querySelector('[data-testid="win-host-banner-text"]');
+const hostBannerActionsEl = document.querySelector('[data-testid="win-host-banner-actions"]');
+const btnBannerRetry = document.querySelector('[data-testid="win-banner-retry"]');
+const btnBannerCancel = document.querySelector('[data-testid="win-banner-cancel"]');
+const btnBannerDismiss = document.querySelector('[data-testid="win-banner-dismiss"]');
 
 const connectDialog = document.querySelector('[data-testid="connect-dialog"]');
 const connectForm = document.querySelector('[data-testid="connect-form"]');
@@ -167,6 +174,15 @@ let bitrateApplyTimer = null;
 const pressedCodes = new Set();
 let toastTimer = null;
 
+const RECONNECT_DELAYS_MS = [1200, 1500, 2000, 3000, 4000, 5000];
+const MAX_AUTO_RECONNECT_ATTEMPTS = 12;
+let activeHostBannerKind = null;
+let hostBannerDismissTimer = null;
+let autoReconnectTimer = null;
+let autoReconnectAttempt = 0;
+let autoReconnectInFlight = false;
+let autoReconnectCanceled = false;
+
 function showToast(msg, durationMs = 2600) {
   if (!toastEl) return;
   toastEl.textContent = msg;
@@ -175,6 +191,71 @@ function showToast(msg, durationMs = 2600) {
   toastTimer = setTimeout(() => {
     toastEl.hidden = true;
   }, durationMs);
+}
+
+function showHostBanner({
+  kind,
+  text,
+  icon = '🛡️',
+  tone = 'warn',
+  showReconnectActions = false,
+  showCancelAction = true,
+  dismissible = false,
+  autoHideMs = 0,
+}) {
+  if (!hostBannerEl) return;
+  if (hostBannerDismissTimer) {
+    clearTimeout(hostBannerDismissTimer);
+    hostBannerDismissTimer = null;
+  }
+  activeHostBannerKind = kind || 'STATUS';
+  hostBannerEl.dataset.tone = tone;
+  hostBannerEl.dataset.kind = activeHostBannerKind;
+  if (hostBannerIconEl) hostBannerIconEl.textContent = icon;
+  if (hostBannerTextEl) hostBannerTextEl.textContent = text;
+  if (hostBannerActionsEl) hostBannerActionsEl.hidden = !showReconnectActions;
+  if (btnBannerCancel) btnBannerCancel.hidden = !showReconnectActions || !showCancelAction;
+  if (btnBannerDismiss) btnBannerDismiss.hidden = !dismissible;
+  hostBannerEl.hidden = false;
+  if (autoHideMs > 0) {
+    hostBannerDismissTimer = setTimeout(() => {
+      hostBannerDismissTimer = null;
+      hideHostBanner([activeHostBannerKind]);
+    }, autoHideMs);
+  }
+}
+
+function hideHostBanner(expectedKinds = null) {
+  if (!hostBannerEl) return;
+  if (expectedKinds && !expectedKinds.includes(activeHostBannerKind)) {
+    return;
+  }
+  if (hostBannerDismissTimer) {
+    clearTimeout(hostBannerDismissTimer);
+    hostBannerDismissTimer = null;
+  }
+  activeHostBannerKind = null;
+  hostBannerEl.hidden = true;
+  delete hostBannerEl.dataset.kind;
+}
+
+function clearAutoReconnect() {
+  if (autoReconnectTimer) {
+    clearTimeout(autoReconnectTimer);
+    autoReconnectTimer = null;
+  }
+  autoReconnectAttempt = 0;
+  autoReconnectInFlight = false;
+}
+
+function cancelAutoReconnect() {
+  autoReconnectCanceled = true;
+  clearAutoReconnect();
+  hideHostBanner(['RECONNECT']);
+  if (btnReconnect && (lastConnectOptions || isBridgeMode)) {
+    btnReconnect.hidden = false;
+  }
+  hud.showStatus('已取消自动重连 — 点击 Reconnect 可手动重连', 'warn');
 }
 
 function setTopbarCollapsed(collapsed) {
@@ -455,6 +536,10 @@ const streamClient = new StreamClient({
   onAuthOk: async (authOk) => {
     hasConnectedOnce = true;
     manualDisconnect = false;
+    autoReconnectCanceled = false;
+    clearAutoReconnect();
+    hideHostBanner();
+    hud.showStatus('');
     if (btnReconnect) btnReconnect.hidden = true;
     hud.setPresets(authOk.presets || [], authOk.activePreset?.id || 'balanced');
     hud.setDisplays(authOk.displays || [], authOk.activeDisplay || null);
@@ -488,7 +573,9 @@ const streamClient = new StreamClient({
     updateDrawerAudioAndDisplayState();
   },
   onDisplayChanged: (msg) => {
-    if (msg.displayId) hud.setDisplays(streamClient.displays, msg.displayId);
+    if (msg.displayId || Array.isArray(msg.displays)) {
+      hud.setDisplays(streamClient.displays, streamClient.activeDisplay);
+    }
     updateDrawerAudioAndDisplayState();
   },
   onClipboardData: (msg) => {
@@ -502,7 +589,45 @@ const streamClient = new StreamClient({
     const code = msg.statusType || 'STATUS';
     const detail = msg.detail ? JSON.stringify(msg.detail) : '';
     if (isBridgeMode && code === 'HOST_DISCONNECTED') {
-      handleBridgeHostDisconnected('Host disconnected — click Reconnect to resume');
+      handleBridgeHostDisconnected('主机连接已断开，正在自动重连...');
+      return;
+    }
+    if (code === 'SECURE_DESKTOP_ACTIVE') {
+      showHostBanner({
+        kind: 'SECURE_DESKTOP_ACTIVE',
+        icon: '🛡️',
+        tone: 'warn',
+        text: 'Windows 正在显示 UAC 安全桌面/锁屏，处理完成后自动恢复，保持不断联',
+      });
+      hud.showStatus('Windows 安全桌面 (UAC) 活动中，保持不断联...', 'warn');
+      return;
+    }
+    if (code === 'SECURE_DESKTOP_CLEARED') {
+      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR']);
+      hud.showStatus('');
+      streamClient.requestIdr(true);
+      return;
+    }
+    if (code === 'UIPI_ELEVATION_REQUIRED') {
+      showHostBanner({
+        kind: 'UIPI_ELEVATION_REQUIRED',
+        icon: '⚠️',
+        tone: 'warn',
+        text: '当前目标窗口为管理员权限，请在被控电脑端开启「管理员模式」',
+        dismissible: true,
+        autoHideMs: 8000,
+      });
+      hud.showStatus('目标窗口为管理员权限（UIPI 受限）', 'warn');
+      return;
+    }
+    if (code === 'CAPTURE_ERROR' || code === 'STREAM_START_ERROR' || code === 'SECURE_DESKTOP_RECOVERING') {
+      showHostBanner({
+        kind: 'CAPTURE_ERROR',
+        icon: '🔄',
+        tone: 'warn',
+        text: '画面采集正在自动恢复...',
+      });
+      hud.showStatus('画面采集正在自动恢复...', 'warn');
       return;
     }
     hud.showStatus(`${code}: ${detail}`);
@@ -510,10 +635,19 @@ const streamClient = new StreamClient({
       refreshClientStatus()
         .then((st) => {
           if (!st?.connected && streamClient.authenticated) {
-            handleBridgeHostDisconnected(`Host disconnected (${msg.detail?.message || 'WS error'}) — click Reconnect to resume`);
+            handleBridgeHostDisconnected(`连接中断 (${msg.detail?.message || 'WS error'})`);
           }
         })
         .catch(() => {});
+    }
+  },
+  onFrameRendered: () => {
+    if (
+      activeHostBannerKind === 'SECURE_DESKTOP_ACTIVE' ||
+      activeHostBannerKind === 'CAPTURE_ERROR'
+    ) {
+      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR']);
+      hud.showStatus('');
     }
   },
   onHudUpdate: (snap) => {
@@ -530,10 +664,13 @@ const streamClient = new StreamClient({
   onClose: () => {
     releaseAllHeldKeys();
     updateTransportBadge(null, null);
-    if (!manualDisconnect && hasConnectedOnce) {
-      hud.showStatus('Disconnected — click Reconnect to resume', 'warn');
+    if (!manualDisconnect && hasConnectedOnce && !autoReconnectCanceled) {
+      hud.showStatus('连接已断开 — 正在准备自动重连...', 'warn');
       if (btnReconnect && (lastConnectOptions || isBridgeMode)) {
         btnReconnect.hidden = false;
+      }
+      if (!autoReconnectInFlight) {
+        scheduleAutoReconnect();
       }
     }
   },
@@ -545,6 +682,120 @@ function formatTransportLabel(mode, ifIndex) {
   return ifIndex ? `${m} Pinned (IF #${ifIndex})` : `${m} Pinned`;
 }
 
+function scheduleAutoReconnect(reason = '') {
+  if (
+    manualDisconnect ||
+    !hasConnectedOnce ||
+    autoReconnectCanceled ||
+    autoReconnectInFlight ||
+    autoReconnectTimer
+  ) {
+    return;
+  }
+  if (!isBridgeMode && !lastConnectOptions) return;
+
+  if (autoReconnectAttempt >= MAX_AUTO_RECONNECT_ATTEMPTS) {
+    showHostBanner({
+      kind: 'RECONNECT',
+      icon: '⚠️',
+      tone: 'err',
+      text: '多次自动重连未成功，请确认主机已就绪后点击手动重连',
+      showReconnectActions: true,
+      showCancelAction: false,
+    });
+    if (btnReconnect) btnReconnect.hidden = false;
+    return;
+  }
+
+  autoReconnectAttempt += 1;
+  const delayMs = RECONNECT_DELAYS_MS[Math.min(autoReconnectAttempt - 1, RECONNECT_DELAYS_MS.length - 1)];
+  const reasonSuffix = reason ? ` (${reason})` : '';
+  showHostBanner({
+    kind: 'RECONNECT',
+    icon: '🔄',
+    tone: 'warn',
+    text: `连接已断开${reasonSuffix}，正在自动重连 (${autoReconnectAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})...`,
+    showReconnectActions: true,
+    showCancelAction: true,
+  });
+  if (btnReconnect) btnReconnect.hidden = false;
+
+  autoReconnectTimer = setTimeout(() => {
+    autoReconnectTimer = null;
+    executeAutoReconnectAttempt().catch(() => {});
+  }, delayMs);
+}
+
+async function executeAutoReconnectAttempt({ manual = false } = {}) {
+  if (manual) {
+    if (autoReconnectTimer) {
+      clearTimeout(autoReconnectTimer);
+      autoReconnectTimer = null;
+    }
+    autoReconnectCanceled = false;
+    if (autoReconnectAttempt >= MAX_AUTO_RECONNECT_ATTEMPTS) {
+      autoReconnectAttempt = 0;
+    }
+  }
+  if (autoReconnectInFlight || manualDisconnect) return;
+  if (!isBridgeMode && !lastConnectOptions) return;
+
+  autoReconnectInFlight = true;
+  showHostBanner({
+    kind: 'RECONNECT',
+    icon: '🔄',
+    tone: 'info',
+    text: `正在重连远程主机${autoReconnectAttempt > 0 ? ` (${autoReconnectAttempt}/${MAX_AUTO_RECONNECT_ATTEMPTS})` : ''}...`,
+    showReconnectActions: true,
+    showCancelAction: true,
+  });
+
+  try {
+    if (isBridgeMode) {
+      const stRes = await fetch('/api/client-status', { cache: 'no-store' });
+      const st = stRes.ok ? await stRes.json().catch(() => null) : null;
+      if (!st?.connected) {
+        const recRes = await fetch('/api/reconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        });
+        const recData = await recRes.json().catch(() => ({}));
+        if (!recRes.ok) {
+          const err = new Error(recData.error || `Reconnect failed (HTTP ${recRes.status})`);
+          err.code = recData.code;
+          throw err;
+        }
+        populateNics(recData);
+      } else {
+        populateNics(st);
+      }
+      await attachLocalWs();
+    } else if (lastConnectOptions) {
+      await streamClient.connect(lastConnectOptions);
+    }
+    autoReconnectInFlight = false;
+  } catch (err) {
+    autoReconnectInFlight = false;
+    if (err?.code === 'ERR_INVALID_PIN') {
+      autoReconnectCanceled = true;
+      showHostBanner({
+        kind: 'RECONNECT',
+        icon: '🔐',
+        tone: 'err',
+        text: '主机连接码 PIN 已变更，请点击 Reconnect 或 Connect 重新输入 PIN',
+        showReconnectActions: true,
+        showCancelAction: false,
+      });
+      if (btnReconnect) btnReconnect.hidden = false;
+      return;
+    }
+    if (!manualDisconnect && !autoReconnectCanceled) {
+      scheduleAutoReconnect(err?.message || '');
+    }
+  }
+}
+
 function handleBridgeHostDisconnected(statusMessage) {
   releaseAllHeldKeys();
   streamClient.disconnect();
@@ -552,9 +803,12 @@ function handleBridgeHostDisconnected(statusMessage) {
     bridgeStatus = { ...bridgeStatus, connected: false, activeTransport: null };
   }
   updateTransportBadge(null, null);
-  hud.showStatus(statusMessage || 'Disconnected — click Reconnect to resume', 'warn');
+  hud.showStatus(statusMessage || 'Disconnected — reconnecting...', 'warn');
   if (!manualDisconnect && btnReconnect) {
     btnReconnect.hidden = false;
+  }
+  if (!manualDisconnect && hasConnectedOnce && !autoReconnectCanceled && !autoReconnectInFlight) {
+    scheduleAutoReconnect();
   }
 }
 
@@ -641,6 +895,7 @@ async function attachLocalWs() {
   };
   lastConnectOptions = opts;
   manualDisconnect = false;
+  autoReconnectCanceled = false;
   await streamClient.connect(opts);
 }
 
@@ -1072,6 +1327,9 @@ connectDialog.addEventListener('cancel', () => {
 async function performDisconnect() {
   manualDisconnect = true;
   hasConnectedOnce = false;
+  autoReconnectCanceled = true;
+  clearAutoReconnect();
+  hideHostBanner();
   if (btnReconnect) btnReconnect.hidden = true;
   if (drawerOpen) setDrawerOpen(false);
   if (isBridgeMode) {
@@ -1244,9 +1502,18 @@ btnResetStreamSettings?.addEventListener('click', () => {
   applyStreamSettingsLive();
 });
 
+btnBannerRetry?.addEventListener('click', () => {
+  manualDisconnect = false;
+  executeAutoReconnectAttempt({ manual: true }).catch(() => {});
+});
+btnBannerCancel?.addEventListener('click', () => cancelAutoReconnect());
+btnBannerDismiss?.addEventListener('click', () => hideHostBanner());
+
 btnReconnect?.addEventListener('click', async () => {
   btnReconnect.hidden = true;
   manualDisconnect = false;
+  autoReconnectCanceled = false;
+  clearAutoReconnect();
   try {
     if (isBridgeMode) {
       const stRes = await fetch('/api/client-status', { cache: 'no-store' });
@@ -1272,6 +1539,7 @@ btnReconnect?.addEventListener('click', async () => {
       connectDialog.showModal();
       return;
     }
+    hideHostBanner(['RECONNECT']);
     hud.showStatus('');
   } catch (err) {
     hud.showStatus(`Reconnect failed: ${err.message}`, 'err');
@@ -1341,6 +1609,8 @@ btnMdnsScan.addEventListener('click', async () => {
 connectForm.addEventListener('submit', async (ev) => {
   ev.preventDefault();
   modalErrEl.hidden = true;
+  clearAutoReconnect();
+  autoReconnectCanceled = false;
   const fd = new FormData(connectForm);
   const rawPort = String(fd.get('port') ?? '').trim();
   const payload = {
@@ -1477,6 +1747,8 @@ window.__campusWinApp = {
     drawerOpen,
     topbarCollapsed,
     topbarPinned: settings.topbarPinned,
+    hostBannerKind: activeHostBannerKind,
+    autoReconnectAttempt,
     settings: { ...settings },
     pressedCodes: Array.from(pressedCodes),
     metrics: streamClient.getHudSnapshot(),

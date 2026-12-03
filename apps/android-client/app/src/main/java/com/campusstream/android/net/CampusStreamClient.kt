@@ -32,6 +32,9 @@ data class RemoteDisplayInfo(
     val width: Int,
     val height: Int,
     val isPrimary: Boolean,
+    val hz: Int = 0,
+    val hzExact: Double = 0.0,
+    val supportedHz: List<Int> = emptyList(),
 )
 
 data class RemotePresetInfo(
@@ -72,8 +75,8 @@ class CampusStreamClient(
     private val host: String,
     private val httpsPort: Int,
     private val udpPortHint: Int,
-    private val pin: String,
-    private val expectedCertSha256: String?,
+    pin: String,
+    expectedCertSha256: String?,
     private val preferUdp: Boolean = true,
     initialFecPercent: Int = 15,
     autoReconnect: Boolean = true,
@@ -114,14 +117,20 @@ class CampusStreamClient(
         fun onTransportChanged(transport: String, autoFallback: Boolean) {}
         fun onReconnecting(attempt: Int, maxAttempts: Int, delayMs: Long) {}
         fun onReconnected() {}
+        fun onHostStatusEvent(statusType: String, detail: JSONObject) {}
+        fun onAuthError(code: String, message: String) {}
+        fun onCertMismatch(expectedSha256: String?, actualSha256: String?, message: String) {}
         fun onStatus(message: String)
         fun onError(message: String)
         fun onDisconnected(reason: String)
     }
 
     private val closed = AtomicBoolean(false)
+    private val connecting = AtomicBoolean(false)
     private val authenticated = AtomicBoolean(false)
     private val authRejected = AtomicBoolean(false)
+    private val certMismatchPending = AtomicBoolean(false)
+    private val pausedForBackground = AtomicBoolean(false)
     private val autoFallbackTriggered = AtomicBoolean(false)
     private val reconnecting = AtomicBoolean(false)
     private val reconnectAttempt = AtomicInteger(0)
@@ -131,7 +140,14 @@ class CampusStreamClient(
     @Volatile var autoReconnectEnabled: Boolean = autoReconnect
     @Volatile var activeFecPercent: Int = initialFecPercent.coerceIn(0, 30)
         private set
+    @Volatile var isHostAdminElevated: Boolean = false
+        private set
+    @Volatile var secureDesktopActive: Boolean = false
+        private set
 
+    @Volatile private var currentPin: String = pin
+    @Volatile private var currentExpectedCertSha256: String? = expectedCertSha256
+    @Volatile private var userPreferredUdp: Boolean = preferUdp
     @Volatile private var desiredUseUdp: Boolean = preferUdp
     @Volatile private var httpClient: OkHttpClient? = null
     @Volatile private var ws: WebSocket? = null
@@ -155,6 +171,7 @@ class CampusStreamClient(
     @Volatile private var lastWidth: Int = 0
     @Volatile private var lastHeight: Int = 0
     @Volatile private var lastRttMs: Float = 0f
+    @Volatile private var lastInboundWsMs: Long = 0L
 
     private val frameCountTotal = AtomicLong(0)
     private val droppedCountTotal = AtomicLong(0)
@@ -173,14 +190,90 @@ class CampusStreamClient(
         Thread(r, "CampusUdpSend").apply { isDaemon = true }
     }
 
+    val isConnected: Boolean
+        get() = !closed.get() && authenticated.get() && ws != null
+
+    val isConnecting: Boolean
+        get() = !closed.get() && connecting.get() && ws != null
+
+    val isAuthRejected: Boolean
+        get() = authRejected.get()
+
+    val isCertMismatchPending: Boolean
+        get() = certMismatchPending.get()
+
+    val isAutoFallbackActive: Boolean
+        get() = autoFallbackTriggered.get()
+
     fun connect() {
+        userPreferredUdp = preferUdp
         desiredUseUdp = preferUdp
         startConnection(useUdp = preferUdp)
+    }
+
+    fun setAppInBackground(inBackground: Boolean) {
+        if (closed.get()) return
+        if (inBackground) {
+            pausedForBackground.set(true)
+            cancelPendingReconnect()
+            reconnecting.set(false)
+            if (!authenticated.get()) {
+                cleanupSocketsOnly(forceCancel = true)
+            }
+        } else {
+            pausedForBackground.set(false)
+            lastInboundWsMs = System.currentTimeMillis()
+            val curWs = ws
+            if (authenticated.get() && curWs != null) {
+                val nowUs = System.nanoTime() / 1000L
+                try {
+                    curWs.send(
+                        JSONObject()
+                            .put("type", "clock_ping")
+                            .put("seq", pingSeq.getAndIncrement())
+                            .put("clientSendUs", nowUs)
+                            .toString()
+                    )
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun reconnectNow(newPin: String? = null, clearExpectedCert: Boolean = false) {
+        if (closed.get()) return
+        if (!newPin.isNullOrBlank()) {
+            currentPin = newPin.trim()
+        }
+        if (clearExpectedCert) {
+            currentExpectedCertSha256 = null
+            observedCertSha256 = null
+        }
+        pausedForBackground.set(false)
+        authRejected.set(false)
+        certMismatchPending.set(false)
+        reconnectAttempt.set(0)
+        reconnecting.set(false)
+        autoFallbackTriggered.set(false)
+        desiredUseUdp = userPreferredUdp
+        clearLossWindows()
+        cancelPendingReconnect()
+        startConnection(useUdp = desiredUseUdp)
+    }
+
+    fun resetUdpDropWindow() {
+        clearLossWindows()
+    }
+
+    fun clearSecureDesktopState() {
+        secureDesktopActive = false
+        clearLossWindows()
     }
 
     fun switchTransport(useUdp: Boolean) {
         if (closed.get()) return
         val target = if (useUdp) "udp" else "wss"
+        userPreferredUdp = useUdp
         desiredUseUdp = useUdp
         if (activeTransport == target && authenticated.get()) return
         autoFallbackTriggered.set(false)
@@ -193,7 +286,7 @@ class CampusStreamClient(
     fun reportVideoDiscontinuity() {
         if (closed.get()) return
         droppedCountTotal.incrementAndGet()
-        if (activeTransport != "udp" || autoFallbackTriggered.get()) return
+        if (activeTransport != "udp" || autoFallbackTriggered.get() || secureDesktopActive) return
         val now = System.currentTimeMillis()
         val shouldFallback = synchronized(lossWindowLock) {
             pruneOld(decoderLossTimestampsMs, now, UDP_FALLBACK_WINDOW_MS)
@@ -208,7 +301,7 @@ class CampusStreamClient(
     private fun recordUdpReassemblyDrops(newDrops: Int) {
         if (newDrops <= 0 || closed.get()) return
         droppedCountTotal.addAndGet(newDrops.toLong())
-        if (activeTransport != "udp" || autoFallbackTriggered.get()) return
+        if (activeTransport != "udp" || autoFallbackTriggered.get() || secureDesktopActive) return
         val now = System.currentTimeMillis()
         val shouldFallback = synchronized(lossWindowLock) {
             pruneOld(udpLossTimestampsMs, now, UDP_FALLBACK_WINDOW_MS)
@@ -249,29 +342,41 @@ class CampusStreamClient(
         }
     }
 
+    private fun disposeHttpClient(client: OkHttpClient?) {
+        if (client == null) return
+        try { client.dispatcher.executorService.shutdown() } catch (_: Exception) {}
+        try { client.connectionPool.evictAll() } catch (_: Exception) {}
+    }
+
     private fun startConnection(useUdp: Boolean) {
         if (closed.get()) return
         cancelPendingReconnect()
-        cleanupSocketsOnly()
+        cleanupSocketsOnly(forceCancel = true)
+        connecting.set(true)
         authenticated.set(false)
         activeTransport = if (useUdp) "udp" else "wss"
+        lastInboundWsMs = System.currentTimeMillis()
 
-        val client = TlsPinning.buildPinnedClient(expectedCertSha256) { sha ->
+        val prevHttp = httpClient
+        val client = TlsPinning.buildPinnedClient(currentExpectedCertSha256) { sha ->
             observedCertSha256 = sha
         }
         httpClient = client
+        disposeHttpClient(prevHttp)
 
         val req = Request.Builder()
             .url("wss://$host:$httpsPort/ws")
             .build()
 
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        synchronized(reconnectLock) {
+            ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (closed.get() || ws !== webSocket) return
+                lastInboundWsMs = System.currentTimeMillis()
                 val fecPct = activeFecPercent.coerceIn(0, 30)
                 val auth = JSONObject()
                     .put("type", "auth")
-                    .put("pin", pin)
+                    .put("pin", currentPin)
                     .put("clientType", "android")
                     .put("clientName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                     .put("mediaTransport", if (useUdp) "udp" else "wss")
@@ -282,15 +387,22 @@ class CampusStreamClient(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (closed.get() || ws !== webSocket) return
+                lastInboundWsMs = System.currentTimeMillis()
                 handleTextMessage(webSocket, text, useUdp)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (closed.get() || ws !== webSocket) return
+                lastInboundWsMs = System.currentTimeMillis()
                 handleBinaryPacket(bytes.toByteArray())
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val certMsg = findCertMismatchMessage(t)
+                if (certMsg != null) {
+                    handleCertMismatch(webSocket, certMsg)
+                    return
+                }
                 handleTransientSocketLoss(webSocket, t.message ?: "网络异常", isExplicitError = true)
             }
 
@@ -299,6 +411,39 @@ class CampusStreamClient(
                 handleTransientSocketLoss(webSocket, msg, isExplicitError = false)
             }
         })
+        }
+    }
+
+    private fun findCertMismatchMessage(t: Throwable?): String? {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 8) {
+            val msg = cur.message
+            if (msg != null && msg.contains("CERT_MISMATCH")) {
+                return msg
+            }
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    private fun handleCertMismatch(webSocket: WebSocket, rawMsg: String) {
+        if (closed.get()) return
+        synchronized(reconnectLock) {
+            if (ws !== webSocket) return
+            ws = null
+        }
+        cleanupSocketsOnly(forceCancel = true)
+        certMismatchPending.set(true)
+        reconnecting.set(false)
+        cancelPendingReconnect()
+
+        val expected = Regex("expected=([0-9a-fA-F]{64})").find(rawMsg)?.groupValues?.getOrNull(1)
+            ?: currentExpectedCertSha256
+        val actual = Regex("actual=([0-9a-fA-F]{64})").find(rawMsg)?.groupValues?.getOrNull(1)
+        listener.onCertMismatch(expected, actual, rawMsg)
+        listener.onDisconnected("主机证书已变更 (CERT_MISMATCH)")
     }
 
     private fun handleTransientSocketLoss(webSocket: WebSocket, reason: String, isExplicitError: Boolean) {
@@ -307,9 +452,15 @@ class CampusStreamClient(
             if (ws !== webSocket) return
             ws = null
         }
-        cleanupSocketsOnly()
+        cleanupSocketsOnly(forceCancel = true)
 
-        if (authRejected.get() || !autoReconnectEnabled) {
+        if (pausedForBackground.get()) {
+            reconnecting.set(false)
+            return
+        }
+
+        if (authRejected.get() || certMismatchPending.get() || !autoReconnectEnabled) {
+            reconnecting.set(false)
             if (isExplicitError) listener.onError("连接失败: $reason")
             listener.onDisconnected(reason)
             return
@@ -326,14 +477,15 @@ class CampusStreamClient(
         val delayMs = reconnectBackoffMs(attempt)
         reconnecting.set(true)
         listener.onReconnecting(attempt, MAX_RECONNECT_ATTEMPTS, delayMs)
-        listener.onStatus(String.format("%.1fs 后自动重连 (%d/%d)...", delayMs / 1000f, attempt, MAX_RECONNECT_ATTEMPTS))
 
         synchronized(reconnectLock) {
             reconnectTask?.cancel(false)
-            if (!closed.get()) {
+            if (!closed.get() && !pausedForBackground.get()) {
                 try {
                     reconnectTask = reconnectScheduler.schedule({
-                        if (closed.get() || authRejected.get()) return@schedule
+                        if (closed.get() || authRejected.get() || certMismatchPending.get() || pausedForBackground.get()) {
+                            return@schedule
+                        }
                         startConnection(useUdp = desiredUseUdp)
                     }, delayMs, TimeUnit.MILLISECONDS)
                 } catch (_: RejectedExecutionException) {
@@ -350,10 +502,18 @@ class CampusStreamClient(
         }
         when (obj.optString("type")) {
             "auth_ok" -> {
+                connecting.set(false)
                 authenticated.set(true)
+                authRejected.set(false)
+                certMismatchPending.set(false)
+                lastInboundWsMs = System.currentTimeMillis()
                 val wasReconnecting = reconnecting.getAndSet(false) || reconnectAttempt.getAndSet(0) > 0
                 sessionToken = obj.optString("sessionToken", "")
                 resolvedUdpPort = obj.optInt("hostUdpPort", obj.optInt("udpPort", udpPortHint))
+                isHostAdminElevated = obj.optBoolean("isAdminElevated", false)
+                if (!observedCertSha256.isNullOrEmpty()) {
+                    currentExpectedCertSha256 = observedCertSha256
+                }
                 val hostName = obj.optString("hostName", host)
                 val activeDisp = obj.optString("activeDisplay", "").takeIf { it.isNotEmpty() }
                 val activePresetObj = obj.optJSONObject("activePreset")
@@ -397,10 +557,26 @@ class CampusStreamClient(
             }
 
             "auth_error" -> {
+                synchronized(reconnectLock) {
+                    if (ws === webSocket) ws = null
+                }
+                cleanupSocketsOnly(forceCancel = true)
                 authRejected.set(true)
-                val msg = obj.optString("message", obj.optString("code", "认证失败"))
-                listener.onError("认证失败: $msg")
-                disconnect()
+                reconnecting.set(false)
+                cancelPendingReconnect()
+                val code = obj.optString("code", "ERR_AUTH_FAILED")
+                val msg = obj.optString("message", "").ifEmpty {
+                    when (code) {
+                        "ERR_INVALID_PIN" -> {
+                            val rem = obj.optInt("remainingAttempts", -1)
+                            if (rem >= 0) "PIN 码错误（剩余 $rem 次尝试）" else "PIN 码错误"
+                        }
+                        "ERR_AUTH_LOCKED" -> "PIN 码错误次数过多，主机已暂时锁定"
+                        "ERR_PIN_EXPIRED" -> "主机 PIN 码已过期，请在电脑端确认最新 PIN"
+                        else -> code
+                    }
+                }
+                listener.onAuthError(code, msg)
                 listener.onDisconnected(msg)
             }
 
@@ -463,7 +639,26 @@ class CampusStreamClient(
 
             "status" -> {
                 val st = obj.optString("statusType", "STATUS")
-                listener.onStatus(st)
+                val detail = obj.optJSONObject("detail") ?: JSONObject()
+                when (st) {
+                    "SECURE_DESKTOP_ACTIVE" -> {
+                        secureDesktopActive = true
+                    }
+                    "SECURE_DESKTOP_CLEARED" -> {
+                        secureDesktopActive = false
+                        clearLossWindows()
+                    }
+                }
+                listener.onHostStatusEvent(st, detail)
+                if (st != "SECURE_DESKTOP_ACTIVE" &&
+                    st != "SECURE_DESKTOP_CLEARED" &&
+                    st != "SECURE_DESKTOP_RECOVERING" &&
+                    st != "UIPI_ELEVATION_REQUIRED" &&
+                    st != "CAPTURE_ERROR" &&
+                    st != "STREAM_START_ERROR"
+                ) {
+                    listener.onStatus(st)
+                }
             }
 
             "error" -> {
@@ -545,7 +740,9 @@ class CampusStreamClient(
                     // UDP blocked by AP/firewall -> seamlessly fall back to WSS
                     try { sock.close() } catch (_: Exception) {}
                     if (udpSocket === sock) udpSocket = null
-                    triggerAutoWssFallback("UDP 握手超时，自动切换为 WSS 稳定通道")
+                    if (!pausedForBackground.get()) {
+                        triggerAutoWssFallback("UDP 握手超时，自动切换为 WSS 稳定通道")
+                    }
                     return@Thread
                 }
 
@@ -577,7 +774,7 @@ class CampusStreamClient(
                     }
                 }
             } catch (e: Exception) {
-                if (!closed.get() && udpSocket === sock) {
+                if (!closed.get() && !pausedForBackground.get() && udpSocket === sock) {
                     triggerAutoWssFallback("UDP 通道异常，已切换 WSS: ${e.message}")
                 }
             }
@@ -624,15 +821,27 @@ class CampusStreamClient(
         windowStartNs = System.nanoTime()
 
         sched.scheduleAtFixedRate({
-            if (closed.get() || !authenticated.get()) return@scheduleAtFixedRate
+            if (closed.get() || !authenticated.get() || pausedForBackground.get()) return@scheduleAtFixedRate
+            val curWs = ws ?: return@scheduleAtFixedRate
+            val nowMs = System.currentTimeMillis()
+            val lastIn = lastInboundWsMs
+            if (lastIn > 0L && nowMs - lastIn > WS_HEARTBEAT_TIMEOUT_MS) {
+                handleTransientSocketLoss(curWs, "心跳超时 (>12s 未收到服务端响应)", isExplicitError = false)
+                try { curWs.cancel() } catch (_: Exception) {}
+                return@scheduleAtFixedRate
+            }
+
             val nowUs = System.nanoTime() / 1000L
-            ws?.send(
-                JSONObject()
-                    .put("type", "clock_ping")
-                    .put("seq", pingSeq.getAndIncrement())
-                    .put("clientSendUs", nowUs)
-                    .toString()
-            )
+            try {
+                curWs.send(
+                    JSONObject()
+                        .put("type", "clock_ping")
+                        .put("seq", pingSeq.getAndIncrement())
+                        .put("clientSendUs", nowUs)
+                        .toString()
+                )
+            } catch (_: Exception) {
+            }
             if (activeTransport == "udp" && sessionToken.isNotEmpty()) {
                 val sock = udpSocket
                 if (sock != null && !sock.isClosed) {
@@ -820,26 +1029,6 @@ class CampusStreamClient(
         }
     }
 
-    private fun parseDisplays(arr: JSONArray?): List<RemoteDisplayInfo> {
-        if (arr == null) return emptyList()
-        val out = mutableListOf<RemoteDisplayInfo>()
-        for (i in 0 until arr.length()) {
-            val d = arr.optJSONObject(i) ?: continue
-            val id = d.optString("displayId", d.optString("id", ""))
-            if (id.isEmpty()) continue
-            out.add(
-                RemoteDisplayInfo(
-                    id = id,
-                    name = d.optString("name", id),
-                    width = d.optInt("width", 1920),
-                    height = d.optInt("height", 1080),
-                    isPrimary = d.optBoolean("isPrimary", false),
-                )
-            )
-        }
-        return out
-    }
-
     private fun notifyPresetDetails(p: JSONObject) {
         val id = p.optString("id", activePresetId)
         val w = p.optInt("width", lastWidth)
@@ -878,10 +1067,15 @@ class CampusStreamClient(
         return out
     }
 
-    private fun cleanupSocketsOnly() {
+    private fun cleanupSocketsOnly(forceCancel: Boolean = false) {
+        connecting.set(false)
+        authenticated.set(false)
         val prevWs = ws
         ws = null
         try { prevWs?.close(1000, "reconnect") } catch (_: Exception) {}
+        if (forceCancel) {
+            try { prevWs?.cancel() } catch (_: Exception) {}
+        }
         val prevUdp = udpSocket
         udpSocket = null
         try { prevUdp?.close() } catch (_: Exception) {}
@@ -895,24 +1089,65 @@ class CampusStreamClient(
         if (closed.getAndSet(true)) return
         cancelPendingReconnect()
         reconnectScheduler.shutdownNow()
-        cleanupSocketsOnly()
-        httpClient?.dispatcher?.executorService?.shutdown()
-        httpClient?.connectionPool?.evictAll()
+        cleanupSocketsOnly(forceCancel = false)
+        disposeHttpClient(httpClient)
         httpClient = null
         udpExecutor.shutdownNow()
     }
 
     companion object {
-        const val MAX_RECONNECT_ATTEMPTS = 5
+        const val MAX_RECONNECT_ATTEMPTS = 12
         const val UDP_FALLBACK_WINDOW_MS = 5_000L
-        const val UDP_FALLBACK_DROP_THRESHOLD = 5
+        const val UDP_FALLBACK_DROP_THRESHOLD = 8
+        const val WS_HEARTBEAT_TIMEOUT_MS = 12_000L
 
         fun reconnectBackoffMs(attempt: Int): Long = when (attempt.coerceAtLeast(1)) {
-            1 -> 1500L
-            2 -> 1800L
-            3 -> 2200L
-            4 -> 2600L
-            else -> 3000L
+            1 -> 1200L
+            2 -> 1500L
+            3 -> 2000L
+            4 -> 3000L
+            5 -> 4000L
+            else -> 5000L
+        }
+
+        fun parseDisplays(arr: JSONArray?): List<RemoteDisplayInfo> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<RemoteDisplayInfo>()
+            for (i in 0 until arr.length()) {
+                val d = arr.optJSONObject(i) ?: continue
+                val id = d.optString("displayId", d.optString("id", ""))
+                if (id.isEmpty()) continue
+                val rectObj = d.optJSONObject("rect")
+                val w = d.optInt("width", rectObj?.optInt("width", 1920) ?: 1920)
+                val h = d.optInt("height", rectObj?.optInt("height", 1080) ?: 1080)
+                val hz = d.optInt("hz", 0).coerceAtLeast(0)
+                val rawExact = d.optDouble("hzExact", hz.toDouble())
+                val hzExact = if (rawExact.isNaN() || rawExact <= 0.0) hz.toDouble() else rawExact
+                val supportedArr = d.optJSONArray("supportedHz")
+                val supportedHz = if (supportedArr == null) {
+                    emptyList()
+                } else {
+                    val set = LinkedHashSet<Int>()
+                    for (j in 0 until supportedArr.length()) {
+                        val v = supportedArr.optInt(j, 0)
+                        if (v > 0) set.add(v)
+                    }
+                    set.sorted()
+                }
+                out.add(
+                    RemoteDisplayInfo(
+                        id = id,
+                        name = d.optString("name", id),
+                        width = w,
+                        height = h,
+                        isPrimary = d.optBoolean("isPrimary", false),
+                        hz = hz,
+                        hzExact = hzExact,
+                        supportedHz = supportedHz,
+                    )
+                )
+            }
+            return out
         }
     }
 }

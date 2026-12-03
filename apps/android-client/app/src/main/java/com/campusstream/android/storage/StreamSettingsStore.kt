@@ -3,6 +3,7 @@ package com.campusstream.android.storage
 import android.content.Context
 import com.campusstream.android.input.TouchInputHandler
 import com.campusstream.android.media.PacingMode
+import com.campusstream.android.net.RemoteDisplayInfo
 import org.json.JSONObject
 
 data class StreamSettings(
@@ -114,6 +115,17 @@ data class StreamSettings(
         val ALLOWED_FPS = setOf(30, 60, 90, 120)
         val ALLOWED_FEC = setOf(0, 15, 25)
         val ALLOWED_GOP_SECONDS = setOf(1, 3, 5)
+
+        fun buildDisplayHzMismatchTip(targetFps: Int, activeDisplay: RemoteDisplayInfo?): String? {
+            if (activeDisplay == null || activeDisplay.hz <= 0) return null
+            if (targetFps <= activeDisplay.hz + 5) return null
+            val hostSupportsTarget = activeDisplay.supportedHz.any { it >= targetFps }
+            return if (hostSupportsTarget) {
+                "提示：主机显示器当前为 ${activeDisplay.hz}Hz（支持 ${targetFps}Hz+），可在电脑端切至高刷以解锁 ${targetFps}fps"
+            } else {
+                "提示：主机显示器当前为 ${activeDisplay.hz}Hz，串流目标 ${targetFps}fps 受限于电脑当前刷新率"
+            }
+        }
 
         fun fromJson(obj: JSONObject): StreamSettings = StreamSettings(
             resolution = obj.optString("resolution", "native"),

@@ -263,4 +263,47 @@ class FramePacerTest {
         assertTrue(pacer.onVsync(11_000_000L) { rendered.add(it) })
         assertEquals(listOf(3, 4), rendered)
     }
+
+    @Test
+    fun pacing120Fps_releasesEvery8ms33VsyncWithoutSkippingAndSupportsImmediateBypass() {
+        val pacer = FramePacer(mode = PacingMode.SMOOTH).apply {
+            targetFps = 120
+        }
+        assertEquals(8_333_333L, pacer.targetIntervalNs)
+
+        val vsyncStepNs = 8_333_333L
+        val rendered = mutableListOf<Int>()
+        val dropped = mutableListOf<Int>()
+        val renderedAtNs = mutableListOf<Long>()
+
+        for (i in 0 until 120) {
+            val arrivalNs = i * vsyncStepNs + 1_000_000L
+            val vsyncNs = (i + 1) * vsyncStepNs
+            pacer.onDecodedBuffer(i, arrivalNs, { rendered.add(it) }, { dropped.add(it) })
+            assertTrue("Expected release on 120Hz tick $i", pacer.onVsync(vsyncNs) {
+                rendered.add(it)
+                renderedAtNs.add(vsyncNs)
+            })
+        }
+        assertEquals(0, dropped.size)
+        assertEquals(0L, pacer.pacingDroppedCount)
+        assertEquals(120, rendered.size)
+
+        val intervalsMs = (1 until renderedAtNs.size).map {
+            (renderedAtNs[it] - renderedAtNs[it - 1]) / 1_000_000.0
+        }
+        assertTrue(intervalsMs.all { it in 8.30..8.36 })
+
+        // Verify IMMEDIATE bypass (pacingEnabled = false) releases synchronously with zero queue wait
+        pacer.setMode(PacingMode.IMMEDIATE)
+        pacer.pacingEnabled = false
+        val immediateRendered = mutableListOf<Int>()
+        val immediateDropped = mutableListOf<Int>()
+        for (i in 200 until 210) {
+            pacer.onDecodedBuffer(i, i * 1_000_000L, { immediateRendered.add(it) }, { immediateDropped.add(it) })
+        }
+        assertEquals((200 until 210).toList(), immediateRendered)
+        assertTrue(immediateDropped.isEmpty())
+        assertEquals(0, pacer.pendingCount)
+    }
 }

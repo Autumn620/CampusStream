@@ -44,6 +44,15 @@
   <main class="win-stage" data-testid="win-stage">
     <canvas id="remote-canvas" data-testid="remote-canvas" tabindex="0"></canvas>
     <div id="hud-root" class="win-hud-root"></div>
+    <div class="win-host-banner" data-testid="win-host-banner" data-tone="warn" role="status" hidden>
+      <span class="win-host-banner-icon" data-testid="win-host-banner-icon">🛡️</span>
+      <span class="win-host-banner-text" data-testid="win-host-banner-text"></span>
+      <div class="win-host-banner-actions" data-testid="win-host-banner-actions" hidden>
+        <button type="button" class="cs-btn cs-btn-primary cs-btn-xs" data-testid="win-banner-retry">立即重连</button>
+        <button type="button" class="cs-btn cs-btn-xs" data-testid="win-banner-cancel">取消重连</button>
+      </div>
+      <button type="button" class="cs-btn cs-btn-xs win-host-banner-close" data-testid="win-banner-dismiss" aria-label="关闭提示" hidden>✕</button>
+    </div>
     <div class="win-toast" data-testid="win-toast" hidden></div>
   </main>
 

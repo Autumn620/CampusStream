@@ -30,6 +30,7 @@ export class AuthManager {
     pinDigits = 6,
     pinTtlMs = null,
     sessionTtlMs = 12 * 3600_000,
+    slidingSession = true,
     maxFailures = 5,
     failureWindowMs = 60_000,
     lockDurationMs = 30_000,
@@ -37,6 +38,8 @@ export class AuthManager {
   } = {}) {
     this._nowFn = nowFn;
     this._sessionTtlMs = Math.max(1000, Number(sessionTtlMs) || 12 * 3600_000);
+    this.sessionTtlMs = this._sessionTtlMs;
+    this.slidingSession = slidingSession !== false;
     this._maxFailures = Math.max(1, Number(maxFailures) || 5);
     this._failureWindowMs = Math.max(1000, Number(failureWindowMs) || 60_000);
     this._lockDurationMs = Math.max(1000, Number(lockDurationMs) || 30_000);
@@ -200,6 +203,9 @@ export class AuthManager {
       return null;
     }
     session.lastSeenMs = now;
+    if (this.sessionTtlMs > 0 && this.slidingSession !== false) {
+      session.expiresAtMs = Math.max(session.expiresAtMs, now + this.sessionTtlMs);
+    }
     return session;
   }
 

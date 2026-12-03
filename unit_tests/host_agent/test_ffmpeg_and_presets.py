@@ -374,6 +374,9 @@ def test_secure_desktop_detection_and_recovery_simulation() -> None:
         engine._start_active_worker = lambda *_a, **_kw: restarted.set()  # type: ignore[method-assign]
         state["desktop"] = ("Default", 0)
         assert restarted.wait(timeout=1.5)
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline and not any(t == "SECURE_DESKTOP_CLEARED" for t, _ in statuses):
+            time.sleep(0.01)
         assert any(t == "SECURE_DESKTOP_CLEARED" for t, _ in statuses)
     finally:
         engine.stop_stream()
@@ -904,5 +907,163 @@ def test_v140_dynamic_rc_gop_nvenc_preset_and_ultra_25000k() -> None:
         assert swap_res["preset"]["fecPercent"] == 10
     finally:
         engine.stop_stream()
+
+
+def test_video_frame_event_meta_includes_fps_and_120fps_nvenc_p1() -> None:
+    ev = VideoFrameEvent(
+        seq=7,
+        is_keyframe=True,
+        codec="h264",
+        width=1920,
+        height=1080,
+        preset_id="max",
+        t_cap_us=1000,
+        t_enc_start_us=1200,
+        t_enc_end_us=1500,
+        payload=b"\x00\x00\x00\x01\x65",
+        fps=120,
+    )
+    meta = ev.to_meta_dict()
+    assert meta["fps"] == 120
+    assert meta["presetId"] == "max"
+
+    ff = require_ffmpeg_paths()["ffmpeg"]
+    p_120 = resolve_preset("max", fps=120)
+    assert p_120.nvenc_preset == "p2"
+    cmd_120 = build_ffmpeg_command(
+        ffmpeg_exe=ff,
+        preset=p_120,
+        source="ddagrab",
+        src_width=2560,
+        src_height=1440,
+        use_cpu_encoder=False,
+    )
+    assert cmd_120[cmd_120.index("-preset") + 1] == "p1"
+    assert "-spatial-aq" not in cmd_120
+
+    # At 60fps, default p2 and -spatial-aq 1 stay enabled
+    p_60 = resolve_preset("balanced", fps=60)
+    cmd_60 = build_ffmpeg_command(
+        ffmpeg_exe=ff,
+        preset=p_60,
+        source="ddagrab",
+        src_width=2560,
+        src_height=1440,
+        use_cpu_encoder=False,
+    )
+    assert cmd_60[cmd_60.index("-preset") + 1] == "p2"
+    assert "-spatial-aq" in cmd_60
+
+    # Live _handle_worker_au populates VideoFrameEvent.fps from preset.fps
+    frames: list[VideoFrameEvent] = []
+    engine = VideoCaptureEngine(on_frame=lambda f: frames.append(f), on_status=lambda _t, _d: None)
+    try:
+        res = engine.start_stream(
+            preset_id="smooth",
+            fps=120,
+            encoder_mode="nvenc",
+            source="testpattern",
+        )
+        assert res["ok"] is True
+        time.sleep(0.25)
+        assert len(frames) >= 1
+        assert frames[0].fps == 120
+        assert frames[0].to_meta_dict()["fps"] == 120
+    finally:
+        engine.stop_stream()
+
+
+def test_uac_recovery_retries_transient_dxgi_on_nvenc_and_keeps_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statuses: list[tuple[str, dict]] = []
+    desktop_state = {"name": "Winlogon", "err": ERROR_ACCESS_DENIED}
+
+    engine = VideoCaptureEngine(
+        on_frame=lambda _f: None,
+        on_status=lambda t, d: statuses.append((t, d)),
+        desktop_probe_fn=lambda: (desktop_state["name"], desktop_state["err"]),
+    )
+    engine._ffmpeg_exe = Path("C:/nonexistent/fake_ffmpeg_never_spawn.exe")
+
+    attempts = {"count": 0}
+    recovered_ev = threading.Event()
+
+    class _FakeRecoveryWorker:
+        def __init__(self, *, worker_id: int, preset, use_cpu: bool, on_au, on_exit, **_kwargs) -> None:
+            attempts["count"] += 1
+            self.attempt_num = attempts["count"]
+            self.worker_id = worker_id
+            self.preset = preset
+            self.use_cpu = use_cpu
+            self.on_au = on_au
+            self.on_exit = on_exit
+            self.stderr_lines: list[str] = []
+            self.first_keyframe_event = threading.Event()
+            self.ready_or_exit_event = threading.Event()
+            self.exited_event = threading.Event()
+            self._stop = threading.Event()
+            self.last_frame_mono = time.monotonic()
+            self.frames_emitted = 0
+            self.proc = type("_Proc", (), {"stdin": None, "poll": lambda _s: 0})()
+
+            def _run() -> None:
+                time.sleep(0.01)
+                if self._stop.is_set():
+                    return
+                if self.attempt_num <= 2:
+                    # Simulate transient post-UAC DXGI desktop switch errors on first 2 attempts
+                    self.stderr_lines.append("CreateOutputDuplication failed: 0x80070005 E_ACCESSDENIED")
+                    self.ready_or_exit_event.set()
+                    self.exited_event.set()
+                    return
+                self.frames_emitted = 1
+                self.first_keyframe_event.set()
+                self.ready_or_exit_event.set()
+                recovered_ev.set()
+
+            threading.Thread(target=_run, daemon=True).start()
+
+        def stop(self) -> None:
+            self._stop.set()
+            self.exited_event.set()
+            self.ready_or_exit_event.set()
+
+    monkeypatch.setattr(capture_encode, "_EncoderWorker", _FakeRecoveryWorker)
+
+    engine._streaming = True
+    engine._stopping = False
+    engine._source = "ddagrab"
+    engine._encoder_mode = "auto"
+    engine._use_cpu_active = False
+    engine._preset = resolve_preset("balanced")
+    engine._monitor_stop.clear()
+    engine._monitor_thread = threading.Thread(target=engine._monitor_loop, daemon=True)
+    engine._monitor_thread.start()
+
+    try:
+        engine._enter_secure_desktop("AcquireNextFrame failed: 887a0026")
+        assert any(t == "SECURE_DESKTOP_ACTIVE" for t, _ in statuses)
+
+        # Return desktop to Default; expect 0.35s settle + 2 transient DXGI retries -> 3rd succeeds on NVENC
+        desktop_state["name"] = "Default"
+        desktop_state["err"] = 0
+
+        assert recovered_ev.wait(timeout=4.0), f"Recovery did not succeed; statuses={statuses}"
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline and not any(t == "SECURE_DESKTOP_CLEARED" for t, _ in statuses):
+            time.sleep(0.01)
+
+        assert attempts["count"] == 3
+        assert engine.is_streaming is True
+        assert engine.active_encoder_mode == "nvenc"
+        assert engine._use_cpu_active is False
+        assert any(t == "SECURE_DESKTOP_RECOVERING" for t, _ in statuses)
+        assert any(t == "SECURE_DESKTOP_CLEARED" for t, _ in statuses)
+        assert not any(t == "ENCODER_FALLBACK_CPU" for t, _ in statuses)
+        assert not any(t == "CAPTURE_ERROR" for t, _ in statuses)
+    finally:
+        engine.stop_stream()
+
 
 

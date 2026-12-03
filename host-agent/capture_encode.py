@@ -24,7 +24,8 @@ from presets import StreamPreset, resolve_preset
 from test_pattern import TestPatternRing
 
 _SECURE_DESKTOP_RE = re.compile(
-    r"887a0026|DXGI_ERROR_ACCESS_LOST|AcquireNextFrame failed|Desktop duplication access denied",
+    r"887a0026|DXGI_ERROR_ACCESS_LOST|AcquireNextFrame failed|Desktop duplication access denied"
+    r"|E_ACCESSDENIED|80070005|0x80070005|Invalid data found|Cannot open display|CreateOutputDuplication",
     re.IGNORECASE,
 )
 _DUPLICATE_LIMIT_RE = re.compile(
@@ -132,6 +133,7 @@ class VideoFrameEvent:
     t_enc_start_us: int
     t_enc_end_us: int
     payload: bytes
+    fps: int = 60
 
     def to_meta_dict(self) -> dict[str, Any]:
         return {
@@ -140,6 +142,7 @@ class VideoFrameEvent:
             "codec": self.codec,
             "width": self.width,
             "height": self.height,
+            "fps": int(self.fps),
             "presetId": self.preset_id,
             "tCapUs": self.t_cap_us,
             "tEncStartUs": self.t_enc_start_us,
@@ -176,6 +179,8 @@ def build_ffmpeg_command(
     encoder = "libx264" if use_cpu_encoder else preset.codec
     if encoder == "libx264":
         use_cpu_encoder = True
+    if not use_cpu_encoder and fps >= 90 and nvenc_preset == "p2":
+        nvenc_preset = "p1"
     is_hevc = "hevc" in encoder.lower()
     bsf_name = "hevc_mp4toannexb" if is_hevc else "h264_mp4toannexb"
 
@@ -256,9 +261,12 @@ def build_ffmpeg_command(
                 "-maxrate", f"{kbps}k",
                 "-bufsize", f"{buf_kbps}k",
             ])
+        if fps < 90:
+            cmd.extend([
+                "-spatial-aq", "1",
+                "-aq-strength", "8",
+            ])
         cmd.extend([
-            "-spatial-aq", "1",
-            "-aq-strength", "8",
             "-colorspace", "bt709",
             "-color_primaries", "bt709",
             "-color_trc", "bt709",
@@ -642,6 +650,7 @@ class VideoCaptureEngine:
                 t_enc_start_us=t_enc_start_us,
                 t_enc_end_us=t_enc_end_us,
                 payload=au.payload,
+                fps=int(preset.fps),
             )
         )
 
@@ -750,6 +759,11 @@ class VideoCaptureEngine:
             if sec_active:
                 in_desk, err = self._desktop_probe_fn()
                 if err == 0 and in_desk is not None and in_desk.lower() == "default":
+                    if self._monitor_stop.wait(0.35):
+                        return
+                    in_desk, err = self._desktop_probe_fn()
+                    if err != 0 or in_desk is None or in_desk.lower() != "default":
+                        continue
                     if self._swap_op_lock.acquire(timeout=0.1):
                         try:
                             with self._lock:
@@ -759,11 +773,27 @@ class VideoCaptureEngine:
                                 target_preset = self._preset
                                 use_cpu = self._use_cpu_active
                             if target_preset is not None:
-                                self._emit_status("SECURE_DESKTOP_CLEARED", {"inputDesktop": in_desk})
                                 try:
-                                    self._start_active_worker(target_preset, use_cpu=use_cpu, wait_first_frame_s=3.0)
+                                    self._start_active_worker(
+                                        target_preset,
+                                        use_cpu=use_cpu,
+                                        wait_first_frame_s=3.0,
+                                        is_recovery=True,
+                                    )
                                 except Exception as exc:
-                                    self._enter_secure_desktop(reason=str(exc))
+                                    with self._lock:
+                                        still_active = self._streaming and not self._stopping
+                                    if still_active:
+                                        self._enter_secure_desktop(reason=str(exc))
+                                else:
+                                    with self._lock:
+                                        recovered = (
+                                            self._streaming
+                                            and not self._stopping
+                                            and not self._secure_desktop_active
+                                        )
+                                    if recovered:
+                                        self._emit_status("SECURE_DESKTOP_CLEARED", {"inputDesktop": in_desk})
                         finally:
                             self._swap_op_lock.release()
                 continue
@@ -782,9 +812,12 @@ class VideoCaptureEngine:
         *,
         use_cpu: bool,
         wait_first_frame_s: float = 3.0,
+        is_recovery: bool = False,
     ) -> None:
         cur_preset = preset
         cur_use_cpu = use_cpu
+        recovery_attempt = 0
+        max_recovery_attempts = 8
         with self._lock:
             self._startup_in_progress = True
         try:
@@ -828,6 +861,43 @@ class VideoCaptureEngine:
                     return
 
                 err_text = "\n".join(w.stderr_lines)
+                if is_recovery:
+                    in_desk, desk_err = self._desktop_probe_fn()
+                    if desk_err == ERROR_ACCESS_DENIED or (
+                        in_desk is not None and in_desk.lower() != "default"
+                    ):
+                        self._enter_secure_desktop(
+                            reason=err_text.splitlines()[-1] if err_text else "uac_reappeared_during_recovery"
+                        )
+                        return
+                    recovery_attempt += 1
+                    if recovery_attempt < max_recovery_attempts:
+                        self._emit_status(
+                            "SECURE_DESKTOP_RECOVERING",
+                            {
+                                "attempt": recovery_attempt,
+                                "maxAttempts": max_recovery_attempts,
+                                "inputDesktop": in_desk,
+                                "reason": err_text[-200:] if err_text else "post_uac_transient_failure",
+                            },
+                        )
+                        if self._monitor_stop.wait(0.5):
+                            return
+                        with self._lock:
+                            if self._stopping or not self._streaming:
+                                return
+                        in_desk2, desk_err2 = self._desktop_probe_fn()
+                        if desk_err2 == ERROR_ACCESS_DENIED or (
+                            in_desk2 is not None and in_desk2.lower() != "default"
+                        ):
+                            self._enter_secure_desktop(reason="uac_reappeared_during_recovery")
+                            return
+                        continue
+                    self._enter_secure_desktop(
+                        reason=err_text[-200:] if err_text else "post_uac_recovery_retry_exhausted"
+                    )
+                    return
+
                 if self._source == "ddagrab" and self._is_secure_desktop_error(err_text):
                     self._enter_secure_desktop(
                         reason=err_text.splitlines()[-1] if err_text else "ddagrab_access_denied"

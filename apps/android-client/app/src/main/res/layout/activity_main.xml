@@ -44,7 +44,7 @@
                         android:background="@drawable/bg_chip_active"
                         android:paddingHorizontal="8dp"
                         android:paddingVertical="2dp"
-                        android:text="v1.4"
+                        android:text="v1.5"
                         android:textColor="#38BDF8"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -54,7 +54,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="硬件零合成 60fps · UDP+CRCF 纠错 · 免装系统证书"
+                    android:text="硬件零合成 120fps · UDP+CRCF 纠错 · 自动保活重连"
                     android:textColor="#94A3B8"
                     android:textSize="12sp" />
             </LinearLayout>

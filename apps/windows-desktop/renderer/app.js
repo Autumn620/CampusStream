@@ -7,11 +7,17 @@ const sidebarHostDot = document.getElementById('sidebar-host-dot');
 const sidebarHostText = document.getElementById('sidebar-host-text');
 const sidebarClientDot = document.getElementById('sidebar-client-dot');
 const sidebarClientText = document.getElementById('sidebar-client-text');
+const sidebarTrayHint = document.getElementById('sidebar-tray-hint');
 
+const hostElevationPill = document.getElementById('host-elevation-pill');
+const btnRestartAdmin = document.getElementById('btn-restart-admin');
 const btnHostToggle = document.getElementById('btn-host-toggle');
 const hostIdleBox = document.getElementById('host-idle-box');
 const hostActiveBox = document.getElementById('host-active-box');
 const hostPinEl = document.getElementById('host-pin');
+const hostPinInput = document.getElementById('host-pin-input');
+const btnSetPin = document.getElementById('btn-set-pin');
+const btnRegenPin = document.getElementById('btn-regen-pin');
 const hostEndpointsEl = document.getElementById('host-endpoints');
 const hostUriEl = document.getElementById('host-uri');
 const hostFirewallTip = document.getElementById('host-firewall-tip');
@@ -31,6 +37,17 @@ const hostBitrateVal = document.getElementById('host-bitrate-val');
 const hostSettingsSummary = document.getElementById('host-settings-summary');
 const btnHostResetSettings = document.getElementById('btn-host-reset-settings');
 const hostLogsEl = document.getElementById('host-logs');
+
+const hostDisplaySummary = document.getElementById('host-display-summary');
+const hostHzWarning = document.getElementById('host-hz-warning');
+const hostDisplayHzSelect = document.getElementById('host-display-hz-select');
+const btnApplyDisplayHz = document.getElementById('btn-apply-display-hz');
+const btnSwitchHz120 = document.getElementById('btn-switch-hz-120');
+
+const cfgAutostartHost = document.getElementById('cfg-autostart-host');
+const cfgMinimizeTray = document.getElementById('cfg-minimize-tray');
+const cfgLaunchLogin = document.getElementById('cfg-launch-login');
+const cfgElevatedAutostart = document.getElementById('cfg-elevated-autostart');
 
 const HOST_SETTINGS_KEY = 'campusstream.desktop.hostSettings.v1';
 const DEFAULT_HOST_SETTINGS = Object.freeze({
@@ -54,42 +71,61 @@ const HOST_PRESET_BASELINES = Object.freeze({
   native: { fps: 60, bitrateMbps: 25, rc: 'vbr' },
 });
 
-function loadHostSettings() {
+function normalizeSettings(p) {
+  if (!p || typeof p !== 'object') return { ...DEFAULT_HOST_SETTINGS };
+  return {
+    nic: String(p.nic || 'auto'),
+    presetId: ['smooth', 'balanced', 'ultra', 'max', 'native'].includes(p.presetId)
+      ? p.presetId
+      : DEFAULT_HOST_SETTINGS.presetId,
+    audioSource: ['wasapi', 'off'].includes(p.audioSource)
+      ? p.audioSource
+      : DEFAULT_HOST_SETTINGS.audioSource,
+    allowLoopback: Boolean(p.allowLoopback),
+    fps: [30, 60, 90, 120].includes(Number(p.fps)) ? Number(p.fps) : DEFAULT_HOST_SETTINGS.fps,
+    bitrateMbps: Number.isFinite(Number(p.bitrateMbps))
+      ? Math.max(4, Math.min(150, Math.round(Number(p.bitrateMbps))))
+      : DEFAULT_HOST_SETTINGS.bitrateMbps,
+    codec: ['h264', 'hevc'].includes(p.codec) ? p.codec : DEFAULT_HOST_SETTINGS.codec,
+    rc: ['vbr', 'cbr'].includes(p.rc) ? p.rc : DEFAULT_HOST_SETTINGS.rc,
+    gopSeconds: [1, 3, 5].includes(Number(p.gopSeconds))
+      ? Number(p.gopSeconds)
+      : DEFAULT_HOST_SETTINGS.gopSeconds,
+    fecPercent: [0, 15, 25].includes(Number(p.fecPercent))
+      ? Number(p.fecPercent)
+      : DEFAULT_HOST_SETTINGS.fecPercent,
+  };
+}
+
+function loadHostSettingsLocal() {
   try {
     const raw = window.localStorage?.getItem(HOST_SETTINGS_KEY);
     if (!raw) return { ...DEFAULT_HOST_SETTINGS };
-    const p = JSON.parse(raw);
-    if (!p || typeof p !== 'object') return { ...DEFAULT_HOST_SETTINGS };
-    return {
-      nic: String(p.nic || 'auto'),
-      presetId: ['smooth', 'balanced', 'ultra', 'max', 'native'].includes(p.presetId) ? p.presetId : DEFAULT_HOST_SETTINGS.presetId,
-      audioSource: ['wasapi', 'off'].includes(p.audioSource) ? p.audioSource : DEFAULT_HOST_SETTINGS.audioSource,
-      allowLoopback: Boolean(p.allowLoopback),
-      fps: [30, 60, 90, 120].includes(Number(p.fps)) ? Number(p.fps) : DEFAULT_HOST_SETTINGS.fps,
-      bitrateMbps: Number.isFinite(Number(p.bitrateMbps))
-        ? Math.max(4, Math.min(150, Math.round(Number(p.bitrateMbps))))
-        : DEFAULT_HOST_SETTINGS.bitrateMbps,
-      codec: ['h264', 'hevc'].includes(p.codec) ? p.codec : DEFAULT_HOST_SETTINGS.codec,
-      rc: ['vbr', 'cbr'].includes(p.rc) ? p.rc : DEFAULT_HOST_SETTINGS.rc,
-      gopSeconds: [1, 3, 5].includes(Number(p.gopSeconds)) ? Number(p.gopSeconds) : DEFAULT_HOST_SETTINGS.gopSeconds,
-      fecPercent: [0, 15, 25].includes(Number(p.fecPercent)) ? Number(p.fecPercent) : DEFAULT_HOST_SETTINGS.fecPercent,
-    };
+    return normalizeSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_HOST_SETTINGS };
   }
 }
 
-let hostSettings = loadHostSettings();
+let hostSettings = loadHostSettingsLocal();
+let currentHostConfig = null;
+let elevationState = { isAdminElevated: false, elevatedTaskInstalled: false, launchAtLogin: false };
 
-function saveHostSettings() {
+function saveHostSettings({ persistMain = true } = {}) {
   try {
     window.localStorage?.setItem(HOST_SETTINGS_KEY, JSON.stringify(hostSettings));
   } catch {
     // ignore
   }
+  if (persistMain && api.updateHostConfig) {
+    api.updateHostConfig({ hostOptions: hostSettings }).catch(() => {});
+  }
 }
 
 function updateHostSettingsUi() {
+  if (hostNicSel && [...hostNicSel.options].some((o) => o.value === hostSettings.nic)) {
+    hostNicSel.value = hostSettings.nic;
+  }
   if (hostPresetSel) hostPresetSel.value = hostSettings.presetId;
   if (hostAudioSel) hostAudioSel.value = hostSettings.audioSource;
   if (hostLoopbackChk) hostLoopbackChk.checked = Boolean(hostSettings.allowLoopback);
@@ -104,6 +140,7 @@ function updateHostSettingsUi() {
     const codecLabel = hostSettings.codec === 'hevc' ? 'H.265' : 'H.264';
     hostSettingsSummary.textContent = `${hostSettings.fps}fps · ${hostSettings.bitrateMbps} Mbps · ${codecLabel} ${hostSettings.rc.toUpperCase()} · GOP ${hostSettings.gopSeconds}s · FEC ${hostSettings.fecPercent}%`;
   }
+  renderDisplayRefreshRateBar();
 }
 
 function syncHostSettingsFromDom() {
@@ -113,7 +150,10 @@ function syncHostSettingsFromDom() {
     audioSource: hostAudioSel?.value || DEFAULT_HOST_SETTINGS.audioSource,
     allowLoopback: Boolean(hostLoopbackChk?.checked),
     fps: Number(hostFpsSel?.value || DEFAULT_HOST_SETTINGS.fps),
-    bitrateMbps: Math.max(4, Math.min(150, Number(hostBitrateInput?.value || DEFAULT_HOST_SETTINGS.bitrateMbps))),
+    bitrateMbps: Math.max(
+      4,
+      Math.min(150, Number(hostBitrateInput?.value || DEFAULT_HOST_SETTINGS.bitrateMbps))
+    ),
     codec: hostCodecSel?.value || DEFAULT_HOST_SETTINGS.codec,
     rc: hostRcSel?.value || DEFAULT_HOST_SETTINGS.rc,
     gopSeconds: Number(hostGopSel?.value || DEFAULT_HOST_SETTINGS.gopSeconds),
@@ -144,13 +184,13 @@ const toastEl = document.getElementById('toast');
 let currentHostState = { running: false, starting: false };
 let toastTimer = null;
 
-function showToast(msg) {
+function showToast(msg, durationMs = 2400) {
   toastEl.textContent = msg;
   toastEl.hidden = false;
   if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.hidden = true;
-  }, 2400);
+  }, durationMs);
 }
 
 for (const btn of navItems) {
@@ -216,6 +256,146 @@ async function refreshNics() {
         .join('');
 }
 
+function getActiveDisplayInfo() {
+  const displays = currentHostState.status?.transport?.displays || [];
+  if (!Array.isArray(displays) || displays.length === 0) return null;
+  const activeId = currentHostState.status?.transport?.activeDisplay;
+  return (
+    displays.find((d) => (d.displayId || d.id) === activeId) ||
+    displays.find((d) => d.isPrimary) ||
+    displays[0]
+  );
+}
+
+function renderDisplayRefreshRateBar() {
+  if (!hostDisplaySummary) return;
+  const disp = getActiveDisplayInfo();
+  const running = Boolean(currentHostState.running);
+
+  if (!disp) {
+    hostDisplaySummary.textContent = running
+      ? '未获取到显示器刷新率信息'
+      : '开启共享后读取实时显示器刷新率与支持档位';
+    if (hostDisplayHzSelect) {
+      hostDisplayHzSelect.innerHTML = '<option value="">-- Hz</option>';
+      hostDisplayHzSelect.disabled = true;
+    }
+    if (btnApplyDisplayHz) btnApplyDisplayHz.disabled = true;
+    if (btnSwitchHz120) btnSwitchHz120.hidden = true;
+    if (hostHzWarning) hostHzWarning.hidden = true;
+    return;
+  }
+
+  const w = disp.rect?.width || 0;
+  const h = disp.rect?.height || 0;
+  const curHz = Number(disp.hz || 0);
+  const hzExact = Number(disp.hzExact || 0);
+  const supportedRaw = Array.isArray(disp.supportedHz) ? disp.supportedHz : [];
+  const supported = [...new Set(supportedRaw.map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0))].sort((a, b) => a - b);
+  const highSupported = supported.filter((hz) => hz >= 60);
+
+  const exactSuffix = hzExact > 0 && Math.abs(hzExact - curHz) >= 0.05
+    ? ` (实测 ${hzExact.toFixed(2)}Hz)`
+    : '';
+  const supportedLabel = supported.length > 0 ? ` · 支持 ${supported.join(' / ')} Hz` : '';
+  hostDisplaySummary.textContent = `${disp.name || disp.displayId || disp.id || '主显示器'} · ${w}x${h} @ ${curHz || '--'}Hz${exactSuffix}${supportedLabel}`;
+
+  if (hostDisplayHzSelect) {
+    const prevSel = Number(hostDisplayHzSelect.value || 0);
+    hostDisplayHzSelect.innerHTML = '';
+    if (highSupported.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = curHz ? `${curHz} Hz` : '-- Hz';
+      hostDisplayHzSelect.appendChild(opt);
+      hostDisplayHzSelect.disabled = true;
+      if (btnApplyDisplayHz) btnApplyDisplayHz.disabled = true;
+    } else {
+      for (const hz of highSupported) {
+        const opt = document.createElement('option');
+        opt.value = String(hz);
+        opt.textContent = hz === curHz ? `${hz} Hz (当前)` : `${hz} Hz`;
+        hostDisplayHzSelect.appendChild(opt);
+      }
+      const preferred = highSupported.includes(prevSel)
+        ? prevSel
+        : highSupported.includes(120) && curHz < 115
+          ? 120
+          : (highSupported.includes(curHz) ? curHz : highSupported[0]);
+      hostDisplayHzSelect.value = String(preferred);
+      hostDisplayHzSelect.disabled = !running;
+      if (btnApplyDisplayHz) btnApplyDisplayHz.disabled = !running;
+    }
+  }
+
+  if (hostHzWarning) {
+    if (curHz > 0 && hostSettings.fps >= 90 && hostSettings.fps > curHz + 5) {
+      hostHzWarning.hidden = false;
+      hostHzWarning.textContent =
+        `⚠️ 当前显示器运行于 ${curHz}Hz，但串流设定为 ${hostSettings.fps}fps（实际画面会被系统限制在 ${curHz}Hz），建议切换显示器刷新率。`;
+    } else {
+      hostHzWarning.hidden = true;
+    }
+  }
+
+  if (btnSwitchHz120) {
+    const quickTarget = highSupported.includes(120)
+      ? 120
+      : (highSupported.find((hz) => hz >= 90) || null);
+    if (running && quickTarget && curHz > 0 && curHz < quickTarget - 5) {
+      btnSwitchHz120.hidden = false;
+      btnSwitchHz120.dataset.targetHz = String(quickTarget);
+      btnSwitchHz120.textContent = `切换显示器至 ${quickTarget}Hz`;
+    } else {
+      btnSwitchHz120.hidden = true;
+    }
+  }
+}
+
+function renderElevationAndConfig(statusPayload) {
+  if (!statusPayload) return;
+  elevationState = {
+    isAdminElevated: Boolean(statusPayload.isAdminElevated),
+    elevatedTaskInstalled: Boolean(statusPayload.elevatedTaskInstalled),
+    launchAtLogin: Boolean(statusPayload.launchAtLogin),
+  };
+  if (statusPayload.hostConfig) {
+    currentHostConfig = statusPayload.hostConfig;
+  }
+
+  if (hostElevationPill) {
+    if (elevationState.isAdminElevated) {
+      hostElevationPill.className = 'badge badge-ok';
+      hostElevationPill.textContent = '🛡️ 管理员模式已开启';
+    } else {
+      hostElevationPill.className = 'badge badge-warn';
+      hostElevationPill.textContent = '⚠️ 普通权限（操作管理员软件/UAC时可能受限）';
+    }
+  }
+
+  if (btnRestartAdmin) {
+    btnRestartAdmin.hidden = elevationState.isAdminElevated;
+  }
+
+  if (currentHostConfig) {
+    if (cfgAutostartHost) cfgAutostartHost.checked = Boolean(currentHostConfig.autoStartHost);
+    if (cfgMinimizeTray) cfgMinimizeTray.checked = Boolean(currentHostConfig.minimizeToTray);
+    if (cfgLaunchLogin) cfgLaunchLogin.checked = Boolean(elevationState.launchAtLogin);
+    if (cfgElevatedAutostart) {
+      cfgElevatedAutostart.checked = Boolean(currentHostConfig.elevatedAutostart);
+      cfgElevatedAutostart.disabled = !elevationState.isAdminElevated && !currentHostConfig.elevatedAutostart;
+    }
+    if (sidebarTrayHint) {
+      sidebarTrayHint.textContent = currentHostConfig.minimizeToTray
+        ? '共享运行中关闭主窗口将最小化到系统托盘后台常驻，可通过托盘菜单彻底退出'
+        : '已关闭最小化到托盘；关闭主窗口将安全停止本机共享并退出';
+    }
+    if (!currentHostState.running && currentHostConfig.permanentPin) {
+      hostPinEl.textContent = currentHostConfig.permanentPin;
+    }
+  }
+}
+
 function renderHostState(state) {
   currentHostState = state || { running: false, starting: false };
   const running = Boolean(currentHostState.running);
@@ -225,7 +405,7 @@ function renderHostState(state) {
   sidebarHostText.textContent = starting
     ? '本机共享启动中...'
     : running
-      ? `共享中 · PIN ${currentHostState.info?.pin || ''}`
+      ? `共享中 · PIN ${currentHostState.info?.pin || currentHostConfig?.permanentPin || ''}`
       : '本机共享未开启';
 
   btnHostToggle.disabled = starting;
@@ -242,10 +422,11 @@ function renderHostState(state) {
 
   hostIdleBox.hidden = running;
   hostActiveBox.hidden = !running;
+  hostPinEl.textContent =
+    currentHostState.info?.pin || currentHostConfig?.permanentPin || '------';
 
   if (running && currentHostState.info) {
     const info = currentHostState.info;
-    hostPinEl.textContent = info.pin || '------';
     hostUriEl.value = info.uri || '';
 
     const eps = info.endpoints || [];
@@ -276,6 +457,8 @@ function renderHostState(state) {
     hostQrImg.hidden = true;
     hostQrPlaceholder.hidden = false;
   }
+
+  renderDisplayRefreshRateBar();
 
   if (Array.isArray(currentHostState.logs)) {
     renderLogs(currentHostState.logs);
@@ -381,6 +564,142 @@ async function startClientConnect(extra = {}) {
   }
 }
 
+async function applyDisplayRefreshHz(hz) {
+  const disp = getActiveDisplayInfo();
+  if (!disp) {
+    showToast('请先开启本机共享服务');
+    return;
+  }
+  const targetHz = Number(hz);
+  if (!Number.isInteger(targetHz) || targetHz < 60) return;
+  try {
+    await api.setDisplayRefreshRate({
+      displayId: disp.displayId || disp.id,
+      hz: targetHz,
+    });
+    showToast(`显示器已切换为 ${targetHz}Hz`);
+  } catch (err) {
+    showToast(`切换刷新率失败: ${err.message}`);
+  }
+}
+
+btnRestartAdmin?.addEventListener('click', async () => {
+  btnRestartAdmin.disabled = true;
+  btnRestartAdmin.textContent = '等待管理员授权...';
+  try {
+    const res = await api.restartAsAdmin();
+    if (res && !res.ok) {
+      showToast(res.error || '未完成管理员授权，保持当前普通权限运行', 3200);
+    }
+  } catch (err) {
+    showToast(`管理员重启失败: ${err.message}`, 3200);
+  } finally {
+    btnRestartAdmin.disabled = false;
+    btnRestartAdmin.textContent = '以管理员权限重启';
+  }
+});
+
+btnSetPin?.addEventListener('click', async () => {
+  const raw = String(hostPinInput?.value || '').trim();
+  if (!/^\d{6}$/.test(raw)) {
+    showToast('请输入 6 位纯数字连接码');
+    return;
+  }
+  btnSetPin.disabled = true;
+  try {
+    const res = await api.setPin(raw);
+    if (hostPinInput) hostPinInput.value = '';
+    if (res?.hostState) renderHostState(res.hostState);
+    showToast(res?.restarted ? `已保存固定 PIN ${raw} 并平滑重启共享` : `已保存固定 PIN ${raw}`);
+  } catch (err) {
+    showToast(`修改 PIN 失败: ${err.message}`);
+  } finally {
+    btnSetPin.disabled = false;
+  }
+});
+
+btnRegenPin?.addEventListener('click', async () => {
+  btnRegenPin.disabled = true;
+  try {
+    const res = await api.regeneratePin();
+    if (res?.hostState) renderHostState(res.hostState);
+    showToast(
+      res?.restarted
+        ? `已重置固定 PIN 为 ${res.permanentPin} 并重启共享`
+        : `已重置固定 PIN 为 ${res.permanentPin}`
+    );
+  } catch (err) {
+    showToast(`重置 PIN 失败: ${err.message}`);
+  } finally {
+    btnRegenPin.disabled = false;
+  }
+});
+
+btnApplyDisplayHz?.addEventListener('click', () => {
+  const val = Number(hostDisplayHzSelect?.value || 0);
+  if (val >= 60) applyDisplayRefreshHz(val);
+});
+
+btnSwitchHz120?.addEventListener('click', () => {
+  const val = Number(btnSwitchHz120.dataset.targetHz || 120);
+  applyDisplayRefreshHz(val);
+});
+
+cfgAutostartHost?.addEventListener('change', async () => {
+  try {
+    const next = await api.updateHostConfig({ autoStartHost: cfgAutostartHost.checked });
+    currentHostConfig = next;
+    showToast(cfgAutostartHost.checked ? '已开启：启动软件自动共享本机' : '已关闭：启动软件自动共享');
+  } catch (err) {
+    showToast(`保存失败: ${err.message}`);
+  }
+});
+
+cfgMinimizeTray?.addEventListener('change', async () => {
+  try {
+    const next = await api.updateHostConfig({ minimizeToTray: cfgMinimizeTray.checked });
+    currentHostConfig = next;
+    const status = await api.getElevationStatus();
+    renderElevationAndConfig(status);
+    showToast(cfgMinimizeTray.checked ? '关闭主窗口将最小化到托盘常驻' : '已关闭最小化到托盘');
+  } catch (err) {
+    showToast(`保存失败: ${err.message}`);
+  }
+});
+
+cfgLaunchLogin?.addEventListener('change', async () => {
+  const want = cfgLaunchLogin.checked;
+  const wantElevated = want && elevationState.isAdminElevated && Boolean(cfgElevatedAutostart?.checked);
+  try {
+    const res = await api.setAutostart({ enabled: want, elevated: wantElevated });
+    renderElevationAndConfig(res);
+    showToast(want ? '已开启开机自启' : '已关闭开机自启');
+  } catch (err) {
+    cfgLaunchLogin.checked = !want;
+    showToast(`设置开机自启失败: ${err.message}`, 3200);
+  }
+});
+
+cfgElevatedAutostart?.addEventListener('change', async () => {
+  const wantElevated = cfgElevatedAutostart.checked;
+  if (wantElevated && !elevationState.isAdminElevated) {
+    cfgElevatedAutostart.checked = false;
+    showToast('需先点击右上角「以管理员权限重启」后再开启免 UAC 自启', 3200);
+    return;
+  }
+  try {
+    const res = await api.setAutostart({
+      enabled: wantElevated ? true : Boolean(cfgLaunchLogin?.checked),
+      elevated: wantElevated,
+    });
+    renderElevationAndConfig(res);
+    showToast(wantElevated ? '已开启高权限免 UAC 自启' : '已切换为普通权限开机自启');
+  } catch (err) {
+    cfgElevatedAutostart.checked = !wantElevated;
+    showToast(`设置高权限自启失败: ${err.message}`, 3200);
+  }
+});
+
 btnHostToggle.addEventListener('click', async () => {
   try {
     if (currentHostState.running) {
@@ -439,7 +758,7 @@ btnHostResetSettings?.addEventListener('click', () => {
 
 document.getElementById('btn-copy-pin').addEventListener('click', async () => {
   await api.copyText(hostPinEl.textContent);
-  showToast('已复制 6 位连接码');
+  showToast('已复制固定 6 位连接码');
 });
 
 document.getElementById('btn-copy-uri').addEventListener('click', async () => {
@@ -476,6 +795,15 @@ document.getElementById('btn-refresh-nics-1').addEventListener('click', refreshN
 document.getElementById('btn-refresh-nics-2').addEventListener('click', refreshNics);
 
 api.onHostStateChanged(renderHostState);
+api.onHostConfigChanged?.((cfg) => {
+  currentHostConfig = cfg;
+  if (cfg?.hostOptions) {
+    hostSettings = normalizeSettings(cfg.hostOptions);
+    saveHostSettings({ persistMain: false });
+    updateHostSettingsUi();
+  }
+  renderElevationAndConfig({ ...elevationState, hostConfig: cfg, launchAtLogin: cfg?.launchAtLogin });
+});
 api.onHostLog((entry) => {
   if (!Array.isArray(currentHostState.logs)) currentHostState.logs = [];
   currentHostState.logs.push(entry);
@@ -492,9 +820,15 @@ function escapeHtml(s) {
 }
 
 (async () => {
+  const elev = await api.getElevationStatus().catch(() => null);
+  if (elev?.hostConfig?.hostOptions && elev.hostConfig.permanentPin !== '000000') {
+    hostSettings = normalizeSettings(elev.hostConfig.hostOptions);
+    saveHostSettings({ persistMain: false });
+  }
   updateHostSettingsUi();
   await refreshNics();
   const [hostState, clientState] = await Promise.all([api.getHostState(), api.getClientState()]);
+  if (elev) renderElevationAndConfig(elev);
   renderHostState(hostState);
   renderClientState(clientState);
   await refreshDevices();

@@ -40,6 +40,7 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingCertSha256: String = ""
     private var pendingUdpPort: Int = 48444
+    private var pendingUriHost: String = ""
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents
@@ -102,13 +103,24 @@ class MainActivity : AppCompatActivity() {
             }
             val useUdp = switchPreferUdp.isChecked
             settingsStore.update { it.copy(preferUdp = useUdp) }
+            val savedMatch = store.list().firstOrNull { it.host == host && it.httpsPort == port }
+            val resolvedCert = if (host == pendingUriHost && pendingCertSha256.isNotEmpty()) {
+                pendingCertSha256
+            } else {
+                savedMatch?.certSha256.orEmpty()
+            }
+            val resolvedUdp = if (host == pendingUriHost) {
+                pendingUdpPort
+            } else {
+                savedMatch?.udpPort ?: 48444
+            }
             launchSession(
                 host = host,
                 httpsPort = port,
-                udpPort = pendingUdpPort,
+                udpPort = resolvedUdp,
                 pin = pin,
-                certSha256 = pendingCertSha256,
-                deviceName = name.ifEmpty { host },
+                certSha256 = resolvedCert,
+                deviceName = name.ifEmpty { savedMatch?.name ?: host },
                 preferUdp = useUdp,
             )
         }
@@ -171,6 +183,7 @@ class MainActivity : AppCompatActivity() {
             inputName.setText(bundle.hostName)
             pendingCertSha256 = bundle.certSha256
             pendingUdpPort = ep.udpPort
+            pendingUriHost = ep.ip
 
             if (autoLaunch) {
                 val useUdp = switchPreferUdp.isChecked

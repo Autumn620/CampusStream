@@ -8,10 +8,13 @@ A modular, low-latency, high-bandwidth remote desktop system built specifically 
 
 现在已打包完成 **Windows 一体化桌面客户端** 与 **Android 原生 APK**，双击或安装即可直接互控，无需手动开网页或配置浏览器：
 
-1. **Windows 桌面端（主控 / 被控二合一，v1.4.0）**
+1. **Windows 桌面端（主控 / 被控二合一，v1.5.0）**
    - 直接运行 **`dist/windows/CampusStream/CampusStream.exe`** 或双击便捷启动脚本 **`dist/windows/启动CampusStream.bat`**。
-   - **「共享本机（被控端）」**：点击启动共享，自动仅绑定物理校园网卡，展示本机 IP、6 位 PIN 码、配对二维码及 `campusrdp://v1/...` 配对链接；内建 **Sunshine 风格可折叠高级串流设置**（分辨率档位、30/60/90/120 FPS、4–150 Mbps 码率滑块、H.264/H.265、VBR/CBR、1/3/5s GOP、0%/15%/25% UDP FEC 冗余）并自动本地持久化。
-   - **「连接设备（主控端）」与 UU 风格无遮挡控屏 UI**：支持手动输入对端校园网 IP + PIN 码、粘贴配对链接，或一键连接历史保存设备；内置独立远控窗口采用 **顶部居中自动隐藏半透明拉手药丸**（支持 `Pin` 置顶，不遮挡远程窗口标签栏）+ **右侧滑出控制与设置抽屉**（一键 `F9`/`F11`/`Esc`/`Win`/`Alt+Tab`/`Ctrl+Shift+Esc`/`Ctrl+Alt+Del`、剪贴板、显示器切换、强制 IDR、以及实时生效且持久化的 Moonlight/Sunshine 画质与解码设置）+ **三态 HUD**（`Detailed` / `Mini` 单行 / `Hidden`），底层强制通过 `IP_UNICAST_IF` 物理网卡直连。
+   - **7x24 常驻后台守护、系统托盘与固定 PIN（v1.5.0 新增）**：配置与固定 6 位连接码 PIN 本地持久化在系统用户目录（`%APPDATA%\CampusStream\host-config.json`，绝不写入 Git 仓库），支持界面自定义修改或随机重置 PIN，已配对手机重连无需重新扫码；启动后默认自动开启共享并使用 `powerSaveBlocker` 防止系统休眠节流；关闭主窗口默认最小化到 Windows 系统托盘后台运行（支持 `--minimized` 静默托盘启动，托盘菜单支持打开主界面、复制固定 PIN、开关共享、管理员重启、开机自启与彻底退出）。
+   - **管理员提权与免 UAC 开机自启（v1.5.0 新增）**：主机面板实时标识当前权限状态（`🛡️ 管理员模式已开启` vs `⚠️ 普通权限`），支持 1 键 **「以管理员权限重启」**（取消 UAC 授权时安全保持原实例运行），并支持普通登录自启及管理员模式下的计划任务高权限自启（`CampusStreamAutoStart`）。
+   - **显示器真实刷新率检测与 1 键切换（v1.5.0 新增）**：面板展示主显示器当前分辨率、真实刷新率及支持刷新率列表（`supportedHz`）；当选用 `90/120fps` 串流而显示器仍处于 `59/60Hz` 时自动提醒，并提供 1 键切换至 `120Hz` 等高刷档位（仅手动点击触发，启动或自检绝不自动改写显示器设置）。
+   - **「共享本机（被控端）」**：自动仅绑定物理校园网卡，展示本机 IP、固定 6 位 PIN 码、配对二维码及 `campusrdp://v1/...` 配对链接；内建 **Sunshine 风格可折叠高级串流设置**（分辨率档位、30/60/90/120 FPS、4–150 Mbps 码率滑块、H.264/H.265、VBR/CBR、1/3/5s GOP、0%/15%/25% UDP FEC 冗余）并自动本地持久化。
+   - **「连接设备（主控端）」与 UU 风格无遮挡控屏 UI（v1.5.0 增强）**：支持手动输入对端校园网 IP + PIN 码、粘贴配对链接，或一键连接历史保存设备；内置独立远控窗口采用 **顶部居中自动隐藏半透明拉手药丸**（支持 `Pin` 置顶）+ **右侧滑出控制与设置抽屉** + **三态 HUD**；新增 **UAC 安全桌面 / UIPI 管理员提示非阻塞横幅** 与 **断线自动重连循环**（支持立即重试或取消），底层强制通过 `IP_UNICAST_IF` 物理网卡直连。
    - **「校园网卡隔离状态」**：离线展示已识别的物理校园网卡与被过滤的虚拟/TUN 网卡（如 `Meta` TUN `198.18.0.0/15`、`169.254.0.0/16`），不请求任何公网 IP。
 
 2. **UDP CRCF 交织异或前向纠错（v1.4.0）**
@@ -233,6 +236,6 @@ npm.cmd test                  # Full Node.js runner across M1–M5 (prefer seque
 
 - **Windows Defender Firewall blocks campus peer connections**: Campus networks often default to the `Public` firewall profile. Allow Node.js (`node.exe`) and Python (`.venv\Scripts\python.exe`) on TCP `48443` and UDP `48444`, or inspect `GET /api/status -> network.firewall`.
 - **`WebCodecs` unavailable / `isSecureContext` is false on Mobile**: Ensure you opened `https://` (not `http://`), downloaded `/ca.crt`, and enabled **full Root CA trust** in OS certificate settings.
-- **`SECURE_DESKTOP_ACTIVE` or `UIPI_ELEVATION_REQUIRED` when UAC prompt opens**: Standard non-elevated host agents cannot capture UAC Secure Desktop or inject input into elevated windows. Dismiss the UAC prompt or launch the host elevated only when needed.
+- **`SECURE_DESKTOP_ACTIVE` or `UIPI_ELEVATION_REQUIRED` when UAC prompt opens**: Standard non-elevated host agents cannot capture UAC Secure Desktop or inject input into elevated windows. Dismiss the UAC prompt or click **「以管理员权限重启」** in the Windows desktop Host panel when elevated control is needed.
 - **Cross-subnet traffic fails when `Meta` TUN is running**: Ensure you launch via `scripts/start-host.*` / `scripts/start-client.*` (or pass `--nic <ifIndex>`), which pins sockets via `IP_UNICAST_IF = 31` and bypasses `WinINet` proxy env vars (`127.0.0.1:7897`).
 - **`ddagrab` capture issues on hybrid laptops**: Ensure `host_daemon.js` targets the primary dGPU display (`dxgiAdapterIdx: 0`, `ddagrabOutputIdx: 0`) and `vendor/ffmpeg/bin/ffmpeg.exe` passes `host-agent/ffmpeg_setup.py --check`.

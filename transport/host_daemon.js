@@ -334,6 +334,7 @@ export function createHostDaemon(options = {}) {
 
   let displays = [];
   let presets = [];
+  let isAdminElevated = false;
   let activeDisplayId = options.displayId || null;
   let activePreset = {
     id: defaultPresetId,
@@ -350,13 +351,71 @@ export function createHostDaemon(options = {}) {
   let streamControlChain = Promise.resolve();
   let streamControlDepth = 0;
   let stopRequestedWhileStarting = false;
-  let currentFpsHint = 60;
+  let currentFpsHint = Number(activePreset.fps || 60);
   const presetFpsMap = new Map([
     ['smooth', 30],
     ['balanced', 60],
     ['ultra', 60],
     ['max', 60],
   ]);
+  if (activePreset.id && Number.isFinite(Number(activePreset.fps)) && Number(activePreset.fps) > 0) {
+    presetFpsMap.set(String(activePreset.id), Number(activePreset.fps));
+  }
+  let captureRestartTimer = null;
+  let captureRestartAttempts = 0;
+  const MAX_CAPTURE_RESTART_RETRIES = 3;
+
+  function updateActivePresetState(nextPreset) {
+    if (!nextPreset || typeof nextPreset !== 'object') return;
+    activePreset = nextPreset;
+    const nextFps = Number(nextPreset.fps);
+    if (Number.isFinite(nextFps) && nextFps > 0) {
+      currentFpsHint = nextFps;
+      if (nextPreset.id) {
+        presetFpsMap.set(String(nextPreset.id), nextFps);
+      }
+    }
+  }
+
+  function clearCaptureRestartTimer({ resetAttempts = false } = {}) {
+    if (captureRestartTimer) {
+      clearTimeout(captureRestartTimer);
+      captureRestartTimer = null;
+    }
+    if (resetAttempts) {
+      captureRestartAttempts = 0;
+    }
+  }
+
+  function scheduleCaptureRestart() {
+    if (stopped || captureRestartTimer) return;
+    if (!wssHub || wssHub.authenticatedClients.length === 0) return;
+    if (captureRestartAttempts >= MAX_CAPTURE_RESTART_RETRIES) return;
+    captureRestartAttempts += 1;
+    captureRestartTimer = setTimeout(() => {
+      captureRestartTimer = null;
+      if (stopped || !agentBridge?.isRunning) return;
+      if (!wssHub || wssHub.authenticatedClients.length === 0) return;
+      if (streaming) {
+        captureRestartAttempts = 0;
+        return;
+      }
+      ensureStreaming()
+        .then((res) => {
+          if (res && !res.stoppedOnIdle) {
+            captureRestartAttempts = 0;
+          }
+        })
+        .catch(() => {
+          if (!stopped && wssHub && wssHub.authenticatedClients.length > 0) {
+            scheduleCaptureRestart();
+          }
+        });
+    }, 1000);
+    if (typeof captureRestartTimer.unref === 'function') {
+      captureRestartTimer.unref();
+    }
+  }
 
   const ALLOWED_MOUSE_INPUT_KEYS = [
     'mode',
@@ -475,9 +534,9 @@ export function createHostDaemon(options = {}) {
         return { ...(res && typeof res === 'object' ? res : {}), stoppedOnIdle: true };
       }
       streaming = true;
+      clearCaptureRestartTimer({ resetAttempts: true });
       if (res?.video?.preset) {
-        activePreset = res.video.preset;
-        currentFpsHint = Number(res.video.preset.fps || 60);
+        updateActivePresetState(res.video.preset);
         if (res.video.preset.fecPercent !== undefined && udpServer) {
           udpServer.setDefaultFecPercent(res.video.preset.fecPercent);
         }
@@ -497,12 +556,53 @@ export function createHostDaemon(options = {}) {
     return enqueueStreamControl(async () => {
       if (!stopOnLastDisconnect) return;
       if (wssHub && wssHub.authenticatedClients.length > 0) return;
+      clearCaptureRestartTimer({ resetAttempts: true });
       agentBridge?.stopHeartbeat();
       if (streaming && agentBridge?.isRunning) {
         streaming = false;
         await agentBridge.stopStream().catch(() => {});
         await agentBridge.releaseAllKeys().catch(() => {});
       }
+    });
+  }
+
+  async function setDisplayRefreshRate(displayId, hz, { reqId } = {}) {
+    if (!agentBridge || !agentBridge.isRunning) {
+      throw new Error('HostAgentBridge is not running');
+    }
+    if (stopped) {
+      throw new Error('HostDaemon is stopped');
+    }
+    return enqueueStreamControl(async () => {
+      if (!agentBridge || !agentBridge.isRunning) {
+        throw new Error('HostAgentBridge is not running');
+      }
+      if (stopped) {
+        throw new Error('HostDaemon is stopped');
+      }
+      const targetDisplayId = displayId ?? activeDisplayId ?? null;
+      const res = await agentBridge.setDisplayRefreshRate(targetDisplayId, hz);
+      if (Array.isArray(res?.displays)) {
+        displays = res.displays;
+      } else {
+        const dispRes = await agentBridge.listDisplays(false).catch(() => null);
+        if (Array.isArray(dispRes?.displays)) {
+          displays = dispRes.displays;
+        }
+      }
+      const payload = {
+        type: 'display_refresh_changed',
+        ...(reqId !== undefined ? { id: reqId } : {}),
+        ok: Boolean(res?.ok !== false),
+        displayId: res?.displayId ?? targetDisplayId,
+        hz: res?.hz ?? Number(hz),
+        previousHz: res?.previousHz ?? null,
+        changed: Boolean(res?.changed),
+        displays,
+        result: res,
+      };
+      wssHub?.broadcastJson(payload);
+      return payload;
     });
   }
 
@@ -514,6 +614,7 @@ export function createHostDaemon(options = {}) {
       hostName,
       protocolVersion: 1,
       authRequired: true,
+      isAdminElevated,
       uptimeMs: Date.now() - startedAtMs,
       tls: {
         certSha256: certs?.certSha256 || '',
@@ -756,6 +857,9 @@ export function createHostDaemon(options = {}) {
       const type = String(msg.type || '');
 
       if (type === 'clock_ping') {
+        if (client.authenticated && client.sessionToken && !wssHub._isSessionValid(client)) {
+          return;
+        }
         const hostRecvUs = Number(hostNowUs());
         const hostSendUs = Number(hostNowUs());
         client.sendJson({
@@ -832,6 +936,7 @@ export function createHostDaemon(options = {}) {
           expiresAtMs: session.expiresAtMs,
           hostId,
           hostName,
+          isAdminElevated,
           hostClockUs: Number(hostNowUs()),
           udpPort: matchedUdpPort,
           hostUdpPort: matchedUdpPort,
@@ -909,11 +1014,7 @@ export function createHostDaemon(options = {}) {
               }
             }
             if (res?.preset) {
-              activePreset = res.preset;
-              currentFpsHint = Number(res.preset.fps || 60);
-              if (res.preset.id) {
-                presetFpsMap.set(String(res.preset.id), currentFpsHint);
-              }
+              updateActivePresetState(res.preset);
             }
             if (msg.fecPercent !== undefined) {
               const appliedFec = normalizeFecPercent(
@@ -967,8 +1068,7 @@ export function createHostDaemon(options = {}) {
             streaming = true;
             activeDisplayId = res?.video?.displayId || msg.displayId;
             if (res?.video?.preset) {
-              activePreset = res.video.preset;
-              currentFpsHint = Number(res.video.preset.fps || 60);
+              updateActivePresetState(res.video.preset);
             }
             return {
               type: 'display_changed',
@@ -982,6 +1082,11 @@ export function createHostDaemon(options = {}) {
           if (dispPayload) {
             wssHub.broadcastJson(dispPayload);
           }
+          return;
+        }
+
+        if (type === 'set_display_refresh_rate') {
+          await setDisplayRefreshRate(msg.displayId, msg.hz, { reqId: msg.id });
           return;
         }
 
@@ -1259,15 +1364,21 @@ export function createHostDaemon(options = {}) {
 
     agentBridge.on('status', (ev) => {
       wssHub?.broadcastJson({ type: 'status', ...ev });
+      if (ev?.statusType === 'CAPTURE_ERROR') {
+        streaming = false;
+        if (!stopped && wssHub && wssHub.authenticatedClients.length > 0) {
+          scheduleCaptureRestart();
+        }
+      }
     });
 
     agentBridge.on('videoFrame', (meta, payload) => {
       const tSendUs = hostNowUs();
       const fpsVal = Number(
         meta.fps ??
-          (meta.presetId && presetFpsMap.get(String(meta.presetId))) ??
           activePreset?.fps ??
           currentFpsHint ??
+          (meta.presetId && presetFpsMap.get(String(meta.presetId))) ??
           60
       );
       const crBuf = encodeCrVideoPacket({
@@ -1328,17 +1439,23 @@ export function createHostDaemon(options = {}) {
       }
     });
 
-    await agentBridge.start();
+    const pingRes = await agentBridge.start();
     const dispRes = await agentBridge.listDisplays(false);
+    isAdminElevated = Boolean(dispRes?.isAdminElevated ?? pingRes?.isAdminElevated ?? false);
     displays = dispRes?.displays || [];
     presets = dispRes?.presets || [];
+    for (const p of presets) {
+      if (p?.id && Number.isFinite(Number(p.fps)) && Number(p.fps) > 0) {
+        presetFpsMap.set(String(p.id), Number(p.fps));
+      }
+    }
     if (!activeDisplayId && displays.length > 0) {
       const primary = displays.find((d) => d.isPrimary) || displays[0];
       activeDisplayId = primary.displayId ?? primary.id ?? null;
     }
     const foundPreset = presets.find((p) => p.id === defaultPresetId);
     if (foundPreset) {
-      activePreset = {
+      updateActivePresetState({
         ...foundPreset,
         ...(defaultWidth !== undefined ? { width: defaultWidth } : {}),
         ...(defaultHeight !== undefined ? { height: defaultHeight } : {}),
@@ -1349,11 +1466,12 @@ export function createHostDaemon(options = {}) {
         gopSeconds: defaultGopSeconds ?? foundPreset.gopSeconds ?? 3,
         nvencPreset: defaultNvencPreset || foundPreset.nvencPreset || 'p2',
         fecPercent: defaultFecPercent ?? foundPreset.fecPercent ?? 15,
-      };
-      currentFpsHint = Number(activePreset.fps || 60);
+      });
       if (udpServer && activePreset.fecPercent !== undefined) {
         udpServer.setDefaultFecPercent(activePreset.fecPercent);
       }
+    } else {
+      updateActivePresetState(activePreset);
     }
 
     const primaryHttpsPort = boundHttpsEndpoints[0].httpsPort;
@@ -1444,6 +1562,7 @@ export function createHostDaemon(options = {}) {
       agentPid: agentBridge?.pid || null,
       hostId,
       hostName,
+      isAdminElevated,
       httpsPort: boundHttpsEndpoints[0]?.httpsPort || 0,
       udpPort: udpServer?.primaryPort || 0,
       endpoints: pairingBundle?.endpoints || boundHttpsEndpoints,
@@ -1459,6 +1578,7 @@ export function createHostDaemon(options = {}) {
   async function stop() {
     if (stopped) return;
     stopped = true;
+    clearCaptureRestartTimer({ resetAttempts: true });
 
     if (mdnsAnnounceTimer) {
       clearInterval(mdnsAnnounceTimer);
@@ -1517,6 +1637,7 @@ export function createHostDaemon(options = {}) {
     start,
     stop,
     ensureStreaming,
+    setDisplayRefreshRate,
     getConnectionInfo,
     getStatus: buildStatusPayload,
     getTelemetry: buildTelemetryPayload,

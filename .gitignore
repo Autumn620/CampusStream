@@ -13,6 +13,7 @@
 .env
 .env.*
 devices.json
+host-config.json
 host-certs/
 apps/android-client/keystore/
 apps/android-client/local.properties

@@ -325,4 +325,85 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
     const leaked = await countFfmpegProcesses();
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
+
+  it('stamps fps=120 in CR packets when configured for 120fps and exposes isAdminElevated', async () => {
+    const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'campus-daemon-120fps-'));
+    const daemon = createHostDaemon({
+      allowLoopback: true,
+      httpsPort: 0,
+      udpPort: 0,
+      pin: '998877',
+      source: 'testpattern',
+      encoderMode: 'auto',
+      audioSource: 'off',
+      presetId: 'max',
+      width: 1280,
+      height: 720,
+      fps: 120,
+      certDir,
+      enableMdns: false,
+    });
+
+    let client = null;
+    try {
+      const info = await daemon.start();
+      assert.equal(typeof info.isAdminElevated, 'boolean');
+
+      const caRes = await httpsRequestJson({
+        host: '127.0.0.1',
+        port: info.httpsPort,
+        pathname: '/ca.crt',
+        rejectUnauthorized: false,
+      });
+      const caPem = caRes.raw.toString('utf8');
+
+      const statusRes = await httpsRequestJson({
+        host: '127.0.0.1',
+        port: info.httpsPort,
+        pathname: '/api/status',
+        caPem,
+      });
+      assert.equal(statusRes.statusCode, 200);
+      assert.equal(typeof statusRes.json.isAdminElevated, 'boolean');
+
+      client = new BenchmarkMediaClient({
+        host: '127.0.0.1',
+        httpsPort: info.httpsPort,
+        pin: '998877',
+        transport: 'wss',
+        caPem,
+      });
+      const authOk = await client.connect();
+      assert.equal(typeof authOk.isAdminElevated, 'boolean');
+      assert.equal(authOk.activePreset.fps, 120);
+      assert.ok(Array.isArray(authOk.displays[0]?.supportedHz));
+
+      const packets = [];
+      client.on('crPacket', ({ packet }) => {
+        if (packet.kind === 'video') packets.push(packet);
+      });
+
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('Timeout waiting for 120fps CR packets')), 8000);
+        const iv = setInterval(() => {
+          if (packets.length >= 3) {
+            clearTimeout(t);
+            clearInterval(iv);
+            resolve();
+          }
+        }, 30);
+      });
+
+      for (const pkt of packets) {
+        assert.equal(pkt.fps, 120, `Expected CR packet fps=120, got ${pkt.fps}`);
+      }
+    } finally {
+      if (client) await client.close().catch(() => {});
+      await daemon.stop().catch(() => {});
+      fs.rmSync(certDir, { recursive: true, force: true });
+    }
+
+    const leaked = await countFfmpegProcesses();
+    assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
+  });
 });
