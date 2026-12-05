@@ -4,6 +4,111 @@ import { parsePairingInputBrowser } from '/shared/protocol_browser.js';
 import { StreamClient } from '/shared/stream_client.js';
 
 const SETTINGS_STORAGE_KEY = 'campusstream.win.settings.v1';
+const CUSTOM_HOTKEYS_STORAGE_KEY = 'campusstream.win.customHotkeys.v1';
+
+const KEY_CODE_LABELS = Object.freeze({
+  ControlLeft: 'Ctrl',
+  ControlRight: 'Ctrl',
+  AltLeft: 'Alt',
+  AltRight: 'Alt',
+  ShiftLeft: 'Shift',
+  ShiftRight: 'Shift',
+  MetaLeft: 'Win',
+  MetaRight: 'Win',
+  Escape: 'Esc',
+  Backspace: 'Backspace',
+  Delete: 'Del',
+  Insert: 'Ins',
+  PrintScreen: 'PrtSc',
+  ContextMenu: 'Menu',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+});
+
+function formatKeyCodeLabel(code) {
+  if (KEY_CODE_LABELS[code]) return KEY_CODE_LABELS[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  return code;
+}
+
+function formatComboLabel(codes) {
+  return codes.map(formatKeyCodeLabel).join('+');
+}
+
+const DEFAULT_CUSTOM_HOTKEYS = Object.freeze([
+  { id: 'builtin-esc', label: 'Esc', codes: ['Escape'], builtIn: true, testId: 'hotkey-esc' },
+  { id: 'builtin-win', label: 'Win', codes: ['MetaLeft'], builtIn: true, testId: 'hotkey-win' },
+  { id: 'builtin-alt-tab', label: 'Alt+Tab', codes: ['AltLeft', 'Tab'], builtIn: true, testId: 'hotkey-alt-tab' },
+  { id: 'builtin-win-d', label: 'Win+D', codes: ['MetaLeft', 'KeyD'], builtIn: true, testId: 'hotkey-win-d' },
+  { id: 'builtin-taskmgr', label: 'Ctrl+Shift+Esc', codes: ['ControlLeft', 'ShiftLeft', 'Escape'], builtIn: true, testId: 'hotkey-taskmgr' },
+  { id: 'builtin-cad', label: 'Ctrl+Alt+Del', codes: ['ControlLeft', 'AltLeft', 'Delete'], builtIn: true, testId: 'hotkey-cad' },
+  { id: 'builtin-win-shift-s', label: 'Win+Shift+S', codes: ['MetaLeft', 'ShiftLeft', 'KeyS'], builtIn: true, testId: 'hotkey-win-shift-s' },
+  { id: 'builtin-ctrl-alt-f', label: 'Ctrl+Alt+F', codes: ['ControlLeft', 'AltLeft', 'KeyF'], builtIn: true, testId: 'hotkey-ctrl-alt-f' },
+  { id: 'builtin-ctrl-shift-p', label: 'Ctrl+Shift+P', codes: ['ControlLeft', 'ShiftLeft', 'KeyP'], builtIn: true, testId: 'hotkey-ctrl-shift-p' },
+  { id: 'builtin-ctrl-slash', label: 'Ctrl+/', codes: ['ControlLeft', 'Slash'], builtIn: true, testId: 'hotkey-ctrl-slash' },
+]);
+
+function cloneDefaultHotkeys() {
+  return DEFAULT_CUSTOM_HOTKEYS.map((item) => ({
+    id: item.id,
+    label: item.label,
+    codes: [...item.codes],
+    builtIn: true,
+    testId: item.testId,
+  }));
+}
+
+function sanitizeHotkeyItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const codes = Array.isArray(raw.codes)
+    ? [...new Set(raw.codes.map((c) => String(c || '').trim()))].filter((c) => Boolean(mapCodeToWin32(c)))
+    : [];
+  if (codes.length === 0) return null;
+  const label = String(raw.label || '').trim() || formatComboLabel(codes);
+  const id = String(raw.id || '').trim() || `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  return {
+    id,
+    label: label.slice(0, 32),
+    codes,
+    builtIn: Boolean(raw.builtIn),
+    testId: raw.testId ? String(raw.testId) : undefined,
+  };
+}
+
+function loadCustomHotkeys() {
+  try {
+    const raw = window.localStorage?.getItem(CUSTOM_HOTKEYS_STORAGE_KEY);
+    if (!raw) return cloneDefaultHotkeys();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return cloneDefaultHotkeys();
+    const clean = parsed.map(sanitizeHotkeyItem).filter(Boolean);
+    return clean.length > 0 ? clean : cloneDefaultHotkeys();
+  } catch {
+    return cloneDefaultHotkeys();
+  }
+}
+
+function saveCustomHotkeys(list) {
+  try {
+    window.localStorage?.setItem(CUSTOM_HOTKEYS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors in restricted contexts
+  }
+}
 
 const DEFAULT_SETTINGS = Object.freeze({
   presetId: 'balanced',
@@ -140,6 +245,22 @@ const drawerBtnClipPull = document.querySelector('[data-testid="drawer-btn-clip-
 const drawerBtnClipPush = document.querySelector('[data-testid="drawer-btn-clip-push"]');
 const drawerClipboardMsg = document.querySelector('[data-testid="drawer-clipboard-msg"]');
 
+const winHotkeyGrid = document.querySelector('[data-testid="win-hotkey-grid"]');
+const btnHotkeyAddToggle = document.querySelector('[data-testid="btn-hotkey-add-toggle"]');
+const btnHotkeyReset = document.querySelector('[data-testid="btn-hotkey-reset"]');
+const hotkeyCreatorEl = document.querySelector('[data-testid="hotkey-creator"]');
+const hotkeyComboPreview = document.querySelector('[data-testid="hotkey-combo-preview"]');
+const hotkeyTemplatesEl = document.querySelector('[data-testid="hotkey-templates"]');
+const hotkeyNameInput = document.querySelector('[data-testid="hotkey-name-input"]');
+const hotkeyModCtrl = document.querySelector('[data-testid="hotkey-mod-ctrl"]');
+const hotkeyModAlt = document.querySelector('[data-testid="hotkey-mod-alt"]');
+const hotkeyModShift = document.querySelector('[data-testid="hotkey-mod-shift"]');
+const hotkeyModWin = document.querySelector('[data-testid="hotkey-mod-win"]');
+const hotkeyTargetKeySel = document.querySelector('[data-testid="hotkey-target-key"]');
+const hotkeyCreatorErr = document.querySelector('[data-testid="hotkey-creator-error"]');
+const btnHotkeyCancel = document.querySelector('[data-testid="btn-hotkey-cancel"]');
+const btnHotkeySave = document.querySelector('[data-testid="btn-hotkey-save"]');
+
 const settingPresetSel = document.querySelector('[data-testid="setting-preset"]');
 const settingFpsSel = document.querySelector('[data-testid="setting-fps"]');
 const settingBitrateInput = document.querySelector('[data-testid="setting-bitrate"]');
@@ -154,6 +275,7 @@ const btnApplyStreamSettings = document.querySelector('[data-testid="btn-apply-s
 const btnResetStreamSettings = document.querySelector('[data-testid="btn-reset-stream-settings"]');
 
 let settings = loadStoredSettings();
+let customHotkeys = loadCustomHotkeys();
 let hotkeyCaptureEnabled = true;
 let pointerLocked = false;
 let currentButtonsMask = 0;
@@ -603,9 +725,20 @@ const streamClient = new StreamClient({
       return;
     }
     if (code === 'SECURE_DESKTOP_CLEARED') {
-      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR']);
+      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR', 'DISPLAY_WAKING']);
       hud.showStatus('');
       streamClient.requestIdr(true);
+      return;
+    }
+    if (code === 'DISPLAY_WAKING') {
+      showHostBanner({
+        kind: 'DISPLAY_WAKING',
+        icon: '☀️',
+        tone: 'info',
+        text: '被控端显示器正在唤醒（息屏或静止画面），请稍候或轻移鼠标...',
+        dismissible: true,
+      });
+      hud.showStatus('被控端显示器正在唤醒（息屏或静止画面），请稍候...', 'warn');
       return;
     }
     if (code === 'UIPI_ELEVATION_REQUIRED') {
@@ -644,9 +777,10 @@ const streamClient = new StreamClient({
   onFrameRendered: () => {
     if (
       activeHostBannerKind === 'SECURE_DESKTOP_ACTIVE' ||
-      activeHostBannerKind === 'CAPTURE_ERROR'
+      activeHostBannerKind === 'CAPTURE_ERROR' ||
+      activeHostBannerKind === 'DISPLAY_WAKING'
     ) {
-      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR']);
+      hideHostBanner(['SECURE_DESKTOP_ACTIVE', 'CAPTURE_ERROR', 'DISPLAY_WAKING']);
       hud.showStatus('');
     }
   },
@@ -1001,11 +1135,88 @@ async function sendHotkeyCombo(codes, label) {
     }
     await new Promise((r) => setTimeout(r, 15));
   } finally {
-    for (let i = mapped.length - 1; i >= 0; i -= 1) {
-      streamClient.sendKey({ ...mapped[i], down: false });
+    if (streamClient.authenticated) {
+      for (let i = mapped.length - 1; i >= 0; i -= 1) {
+        streamClient.sendKey({ ...mapped[i], down: false });
+      }
     }
   }
   showToast(`已发送 ${label}`);
+}
+
+const HOTKEY_MOD_CHECKS = [hotkeyModCtrl, hotkeyModAlt, hotkeyModShift, hotkeyModWin];
+
+function getCreatorSelectedCodes() {
+  const mods = HOTKEY_MOD_CHECKS
+    .filter((cb) => cb && cb.checked)
+    .map((cb) => cb.value);
+  const target = String(hotkeyTargetKeySel?.value || '').trim();
+  const codes = target ? [...mods, target] : [...mods];
+  return [...new Set(codes)].filter((c) => Boolean(mapCodeToWin32(c)));
+}
+
+function updateHotkeyComboPreview() {
+  if (!hotkeyComboPreview) return;
+  const codes = getCreatorSelectedCodes();
+  hotkeyComboPreview.textContent = codes.length > 0 ? formatComboLabel(codes) : '未选择按键';
+}
+
+function renderHotkeyGrid() {
+  if (!winHotkeyGrid) return;
+  winHotkeyGrid.innerHTML = '';
+  for (const item of customHotkeys) {
+    const wrap = document.createElement('div');
+    wrap.className = 'win-hotkey-item';
+    wrap.dataset.hotkeyId = item.id;
+    wrap.dataset.builtIn = String(Boolean(item.builtIn));
+
+    const comboStr = formatComboLabel(item.codes);
+    const triggerBtn = document.createElement('button');
+    triggerBtn.type = 'button';
+    triggerBtn.className = 'cs-btn win-hotkey-trigger';
+    triggerBtn.dataset.testid = item.testId || `hotkey-custom-${item.id}`;
+    triggerBtn.title = `${item.label} (${comboStr})`;
+
+    if (item.label !== comboStr) {
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'win-hotkey-name';
+      nameSpan.textContent = item.label;
+      const comboSpan = document.createElement('span');
+      comboSpan.className = 'win-hotkey-combo';
+      comboSpan.textContent = comboStr;
+      triggerBtn.appendChild(nameSpan);
+      triggerBtn.appendChild(comboSpan);
+    } else {
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'win-hotkey-name';
+      nameSpan.textContent = item.label;
+      triggerBtn.appendChild(nameSpan);
+    }
+
+    triggerBtn.addEventListener('click', () => {
+      sendHotkeyCombo(item.codes, item.label).catch(() => {});
+    });
+    wrap.appendChild(triggerBtn);
+
+    if (!item.builtIn) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'cs-btn win-hotkey-del';
+      delBtn.dataset.testid = `hotkey-delete-${item.id}`;
+      delBtn.setAttribute('aria-label', `删除自定义快捷键 ${item.label}`);
+      delBtn.title = '删除自定义快捷键';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', () => {
+        customHotkeys = customHotkeys.filter((h) => h.id !== item.id);
+        saveCustomHotkeys(customHotkeys);
+        renderHotkeyGrid();
+        showToast(`已删除快捷键: ${item.label}`);
+      });
+      wrap.appendChild(delBtn);
+    }
+
+    winHotkeyGrid.appendChild(wrap);
+  }
 }
 
 function releaseAllHeldKeys(reason = '') {
@@ -1376,12 +1587,78 @@ drawerDisplaySelect?.addEventListener('change', async () => {
   }
 });
 
-document.querySelector('[data-testid="hotkey-esc"]')?.addEventListener('click', () => sendHotkeyCombo(['Escape'], 'Esc'));
-document.querySelector('[data-testid="hotkey-win"]')?.addEventListener('click', () => sendHotkeyCombo(['MetaLeft'], 'Win'));
-document.querySelector('[data-testid="hotkey-alt-tab"]')?.addEventListener('click', () => sendHotkeyCombo(['AltLeft', 'Tab'], 'Alt+Tab'));
-document.querySelector('[data-testid="hotkey-win-d"]')?.addEventListener('click', () => sendHotkeyCombo(['MetaLeft', 'KeyD'], 'Win+D'));
-document.querySelector('[data-testid="hotkey-taskmgr"]')?.addEventListener('click', () => sendHotkeyCombo(['ControlLeft', 'ShiftLeft', 'Escape'], 'Ctrl+Shift+Esc'));
-document.querySelector('[data-testid="hotkey-cad"]')?.addEventListener('click', () => sendHotkeyCombo(['ControlLeft', 'AltLeft', 'Delete'], 'Ctrl+Alt+Del'));
+btnHotkeyAddToggle?.addEventListener('click', () => {
+  if (!hotkeyCreatorEl) return;
+  const nextHidden = !hotkeyCreatorEl.hidden;
+  hotkeyCreatorEl.hidden = nextHidden;
+  if (!nextHidden) {
+    if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+    updateHotkeyComboPreview();
+  }
+});
+
+btnHotkeyCancel?.addEventListener('click', () => {
+  if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+  if (hotkeyCreatorEl) hotkeyCreatorEl.hidden = true;
+});
+
+btnHotkeyReset?.addEventListener('click', () => {
+  customHotkeys = cloneDefaultHotkeys();
+  saveCustomHotkeys(customHotkeys);
+  renderHotkeyGrid();
+  showToast('已恢复默认组合快捷键');
+});
+
+for (const cb of HOTKEY_MOD_CHECKS) {
+  cb?.addEventListener('change', () => {
+    if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+    updateHotkeyComboPreview();
+  });
+}
+
+hotkeyTargetKeySel?.addEventListener('change', () => {
+  if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+  updateHotkeyComboPreview();
+});
+
+hotkeyTemplatesEl?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('button[data-template-key]');
+  if (!btn) return;
+  const mods = new Set(String(btn.dataset.templateMods || '').split(',').filter(Boolean));
+  for (const cb of HOTKEY_MOD_CHECKS) {
+    if (cb) cb.checked = mods.has(cb.value);
+  }
+  if (hotkeyTargetKeySel) hotkeyTargetKeySel.value = btn.dataset.templateKey || '';
+  if (hotkeyNameInput) hotkeyNameInput.value = btn.dataset.templateName || '';
+  if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+  updateHotkeyComboPreview();
+});
+
+btnHotkeySave?.addEventListener('click', () => {
+  const codes = getCreatorSelectedCodes();
+  if (codes.length === 0) {
+    if (hotkeyCreatorErr) {
+      hotkeyCreatorErr.textContent = '请至少选择一个修饰键或目标按键';
+      hotkeyCreatorErr.hidden = false;
+    }
+    return;
+  }
+  const comboStr = formatComboLabel(codes);
+  const label = String(hotkeyNameInput?.value || '').trim() || comboStr;
+  const newItem = {
+    id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    label: label.slice(0, 32),
+    codes,
+    builtIn: false,
+  };
+  customHotkeys.push(newItem);
+  saveCustomHotkeys(customHotkeys);
+  renderHotkeyGrid();
+  if (hotkeyNameInput) hotkeyNameInput.value = '';
+  if (hotkeyCreatorErr) hotkeyCreatorErr.hidden = true;
+  if (hotkeyCreatorEl) hotkeyCreatorEl.hidden = true;
+  showToast(`已添加快捷键: ${newItem.label}`);
+});
 
 drawerBtnClipPull?.addEventListener('click', async () => {
   try {
@@ -1750,6 +2027,7 @@ window.__campusWinApp = {
     hostBannerKind: activeHostBannerKind,
     autoReconnectAttempt,
     settings: { ...settings },
+    customHotkeys: customHotkeys.map((h) => ({ ...h, codes: [...h.codes] })),
     pressedCodes: Array.from(pressedCodes),
     metrics: streamClient.getHudSnapshot(),
     bridgeStatus,
@@ -1759,6 +2037,8 @@ window.__campusWinApp = {
 // Initialize UI state from stored preferences before connecting
 setTopbarPinned(settings.topbarPinned, false);
 syncSettingsControlsFromModel();
+renderHotkeyGrid();
+updateHotkeyComboPreview();
 
 (async () => {
   let statusPayload = null;

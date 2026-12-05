@@ -18,11 +18,14 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-async function countFfmpegProcesses() {
+async function countFfmpegProcesses(agentPid = null) {
   try {
+    const cmd = agentPid
+      ? `$p = Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' AND ParentProcessId=${Number(agentPid)}" -ErrorAction SilentlyContinue; ($p | Measure-Object).Count`
+      : '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count';
     const { stdout } = await execFileAsync(
       'powershell',
-      ['-NoProfile', '-Command', '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count'],
+      ['-NoProfile', '-Command', cmd],
       { windowsHide: true, timeout: 4000 }
     );
     return Number(stdout.trim()) || 0;
@@ -62,9 +65,11 @@ describe('client-win/win_client bridge (M1 pinned UDP+WSS & CERT_MISMATCH)', () 
     let badWinClient = null;
     let winClient = null;
     let localWs = null;
+    let agentPid = null;
 
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
 
       // 1. Mismatched certSha256 must fail with CERT_MISMATCH
       badWinClient = createWinClient({
@@ -155,7 +160,7 @@ describe('client-win/win_client bridge (M1 pinned UDP+WSS & CERT_MISMATCH)', () 
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 

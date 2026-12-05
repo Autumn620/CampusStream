@@ -7,16 +7,20 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
+import forge from 'node-forge';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   createRootCaDownloadHandler,
   ensureLanCerts,
   generateLanLeafCert,
   generateRootCa,
+  getCaSummary,
   getCaTrustInstructions,
   getCertSha256,
   getRootCaDownloadPayload,
+  hasPrivateNameConstraints,
   parseCertSanIps,
+  rotateCa,
 } from '../../network/tls_ca.js';
 
 describe('tls_ca', () => {
@@ -193,8 +197,142 @@ describe('tls_ca', () => {
     }
 
     const guide = getCaTrustInstructions({ downloadUrl: 'https://10.21.35.181:48443/ca.crt', sha256: ca.fingerprint256Lower });
+    assert.equal(guide.optionalForNativeApps, true);
+    assert.equal(guide.scope, 'private-lan-365d');
+    assert.match(guide.summary, /365/);
+    assert.match(guide.summary, /SHA-256/i);
     assert.ok(guide.windows.some((s) => s.includes('certutil')));
     assert.ok(guide.android.length >= 2);
     assert.ok(guide.ios.some((s) => s.includes('Certificate Trust Settings')));
+  });
+
+  it('defaults Root CA to 365 days with critical private nameConstraints and supports rotateCa', () => {
+    const fixedNow = new Date('2026-01-01T00:00:00.000Z');
+    const ca = generateRootCa({ now: fixedNow });
+    const summary = getCaSummary(ca.caCertPem, fixedNow);
+    assert.equal(summary.sha256, ca.fingerprint256Lower);
+    assert.equal(summary.daysRemaining, 365);
+    assert.equal(summary.hasPrivateNameConstraints, true);
+    assert.equal(hasPrivateNameConstraints(ca.caCertPem), true);
+
+    const legacyCa = generateRootCa({
+      validityDays: 3650,
+      includeNameConstraints: false,
+      now: fixedNow,
+    });
+    const legacySummary = getCaSummary(legacyCa.caCertPem, fixedNow);
+    assert.equal(legacySummary.daysRemaining, 3650);
+    assert.equal(legacySummary.hasPrivateNameConstraints, false);
+    assert.equal(hasPrivateNameConstraints(legacyCa.caCertPem), false);
+    assert.equal(hasPrivateNameConstraints('not-a-cert'), false);
+
+    // Ensure legacy CA on disk can be rotated cleanly via rotateCa()
+    const rotDir = path.join(tmpDir, 'rotate-ca');
+    fs.mkdirSync(rotDir, { recursive: true });
+    fs.writeFileSync(path.join(rotDir, 'ca-key.pem'), legacyCa.caKeyPem, 'utf8');
+    fs.writeFileSync(path.join(rotDir, 'ca-cert.pem'), legacyCa.caCertPem, 'utf8');
+
+    const kept = ensureLanCerts(['192.168.1.20'], rotDir, { now: fixedNow });
+    assert.equal(kept.caRegenerated, false);
+    assert.equal(kept.hasPrivateNameConstraints, false);
+
+    const rotated = rotateCa(['192.168.1.20'], rotDir, { now: fixedNow });
+    assert.equal(rotated.caRegenerated, true);
+    assert.equal(rotated.caReplaced, true);
+    assert.equal(rotated.caReplaceReason, 'FORCED_ROTATION');
+    assert.equal(rotated.hasPrivateNameConstraints, true);
+    assert.equal(hasPrivateNameConstraints(rotated.caCertPem), true);
+  });
+
+  it('enforces RFC 5280 nameConstraints in real Node tls.connect (OpenSSL) and node-forge', async () => {
+    const ca = generateRootCa();
+    const caStore = forge.pki.createCaStore([ca.caCertPem]);
+
+    const validLeaf = generateLanLeafCert({
+      caKeyPem: ca.caKeyPem,
+      caCertPem: ca.caCertPem,
+      ips: ['127.0.0.1', '192.168.1.50', '10.21.35.181', '172.16.4.2'],
+      dnsNames: ['localhost', 'campusstream.local'],
+    });
+    const forgedPublicIpLeaf = generateLanLeafCert({
+      caKeyPem: ca.caKeyPem,
+      caCertPem: ca.caCertPem,
+      ips: ['8.8.8.8', '127.0.0.1'],
+      dnsNames: ['localhost'],
+    });
+    const forgedPublicDnsLeaf = generateLanLeafCert({
+      caKeyPem: ca.caKeyPem,
+      caCertPem: ca.caCertPem,
+      ips: ['127.0.0.1'],
+      dnsNames: ['evil.com'],
+    });
+
+    // 1. node-forge verification checks
+    assert.equal(
+      forge.pki.verifyCertificateChain(caStore, [forge.pki.certificateFromPem(validLeaf.certPem)]),
+      true
+    );
+    assert.throws(
+      () =>
+        forge.pki.verifyCertificateChain(caStore, [
+          forge.pki.certificateFromPem(forgedPublicIpLeaf.certPem),
+        ]),
+      (err) => /name constraint/i.test(err?.message || '')
+    );
+    assert.throws(
+      () =>
+        forge.pki.verifyCertificateChain(caStore, [
+          forge.pki.certificateFromPem(forgedPublicDnsLeaf.certPem),
+        ]),
+      (err) => /name constraint/i.test(err?.message || '')
+    );
+
+    // 2. Real Node tls.connect (OpenSSL) handshake checks
+    async function attemptTlsConnect(leaf, servername, checkHost) {
+      const srv = https.createServer({ key: leaf.keyPem, cert: leaf.certPem }, (_req, res) => {
+        res.writeHead(200);
+        res.end('ok');
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const port = srv.address().port;
+      try {
+        await new Promise((resolve, reject) => {
+          const sock = tls.connect(
+            {
+              host: '127.0.0.1',
+              port,
+              ca: ca.caCertPem,
+              servername,
+              checkServerIdentity: checkHost
+                ? (_host, cert) => tls.checkServerIdentity(checkHost, cert)
+                : undefined,
+            },
+            () => {
+              sock.end();
+              resolve();
+            }
+          );
+          sock.on('error', reject);
+        });
+      } finally {
+        srv.closeAllConnections?.();
+        await new Promise((r) => srv.close(r));
+      }
+    }
+
+    // Valid private IPs and permitted DNS names succeed OpenSSL handshake
+    await attemptTlsConnect(validLeaf, 'localhost', '127.0.0.1');
+    await attemptTlsConnect(validLeaf, 'localhost', '192.168.1.50');
+    await attemptTlsConnect(validLeaf, 'campusstream.local', 'campusstream.local');
+
+    // Forged 8.8.8.8 and evil.com leaves MUST fail OpenSSL handshake
+    await assert.rejects(
+      () => attemptTlsConnect(forgedPublicIpLeaf, 'localhost', '127.0.0.1'),
+      /permitted subtree violation/i
+    );
+    await assert.rejects(
+      () => attemptTlsConnect(forgedPublicDnsLeaf, 'evil.com', 'evil.com'),
+      /permitted subtree violation/i
+    );
   });
 });

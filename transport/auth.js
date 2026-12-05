@@ -24,6 +24,117 @@ export function isLoopbackIp(remoteAddress) {
   return ip === '127.0.0.1' || ip === '::1' || ip.startsWith('127.');
 }
 
+const COMMON_WEAK_PINS = new Set([
+  '012345',
+  '123456',
+  '234567',
+  '345678',
+  '456789',
+  '567890',
+  '987654',
+  '876543',
+  '765432',
+  '654321',
+  '543210',
+  '098765',
+  '112233',
+  '223344',
+  '334455',
+  '445566',
+  '556677',
+  '667788',
+  '778899',
+  '889900',
+  '001122',
+  '998877',
+  '887766',
+  '776655',
+  '665544',
+  '554433',
+  '443322',
+  '332211',
+  '221100',
+  '121212',
+  '232323',
+  '131313',
+  '101010',
+  '202020',
+  '696969',
+  '123123',
+  '456456',
+  '789789',
+  '321321',
+  '654654',
+  '111222',
+  '222333',
+  '666888',
+  '888666',
+  '000111',
+  '111000',
+  '520131',
+  '520520',
+  '131420',
+  '131452',
+  '123321',
+  '258025',
+  '147258',
+  '147852',
+  '369258',
+  '159357',
+  '753951',
+  '951753',
+]);
+
+export function isWeakPin(pin) {
+  if (typeof pin !== 'string') return true;
+  if (pin !== pin.trim() || /\s/.test(pin)) return true;
+  if (pin.length < 6) return true;
+  if (/^(.)\1+$/.test(pin)) return true;
+  if (COMMON_WEAK_PINS.has(pin)) return true;
+  if (/^(.{2})\1+$/.test(pin) || /^(.{3})\1+$/.test(pin)) return true;
+  if (/^(\d)\1(\d)\2(\d)\3$/.test(pin) || /^(\d)\1\1(\d)\2\2$/.test(pin)) return true;
+
+  let isAscChar = true;
+  let isDescChar = true;
+  for (let i = 1; i < pin.length; i += 1) {
+    const diff = pin.charCodeAt(i) - pin.charCodeAt(i - 1);
+    if (diff !== 1) isAscChar = false;
+    if (diff !== -1) isDescChar = false;
+  }
+  if (isAscChar || isDescChar) return true;
+
+  if (/^\d+$/.test(pin)) {
+    let isModAsc = true;
+    let isModDesc = true;
+    for (let i = 1; i < pin.length; i += 1) {
+      const d = (Number(pin[i]) - Number(pin[i - 1]) + 10) % 10;
+      if (d !== 1) isModAsc = false;
+      if (d !== 9) isModDesc = false;
+    }
+    if (isModAsc || isModDesc) return true;
+  }
+
+  return false;
+}
+
+export function generateStrongPin(digits = 6) {
+  if (!Number.isInteger(digits) || digits < 4 || digits > 12) {
+    throw new Error(`digits must be an integer between 4 and 12, got ${digits}`);
+  }
+  if (digits < 6) {
+    return generatePin(digits);
+  }
+  for (let i = 0; i < 128; i += 1) {
+    const candidate = generatePin(digits);
+    if (!isWeakPin(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error('Failed to generate non-weak PIN');
+}
+
+const DEFAULT_LOCK_MULTIPLIERS = Object.freeze([1, 2, 4, 10]);
+
 export class AuthManager {
   constructor({
     pin = null,
@@ -34,6 +145,13 @@ export class AuthManager {
     maxFailures = 5,
     failureWindowMs = 60_000,
     lockDurationMs = 30_000,
+    maxLockDurationMs = 300_000,
+    strikeResetQuietMs = 10 * 60_000,
+    globalMaxFailures = 15,
+    globalFailureWindowMs = 60_000,
+    globalLockDurationMs = 120_000,
+    onAuditEvent = null,
+    rejectWeakPin = false,
     nowFn = () => Date.now(),
   } = {}) {
     this._nowFn = nowFn;
@@ -43,6 +161,15 @@ export class AuthManager {
     this._maxFailures = Math.max(1, Number(maxFailures) || 5);
     this._failureWindowMs = Math.max(1000, Number(failureWindowMs) || 60_000);
     this._lockDurationMs = Math.max(1000, Number(lockDurationMs) || 30_000);
+    this._maxLockDurationMs = Math.max(
+      this._lockDurationMs,
+      Number(maxLockDurationMs) || 300_000
+    );
+    this._strikeResetQuietMs = Math.max(1000, Number(strikeResetQuietMs) || 10 * 60_000);
+    this._globalMaxFailures = Math.max(1, Number(globalMaxFailures) || 15);
+    this._globalFailureWindowMs = Math.max(1000, Number(globalFailureWindowMs) || 60_000);
+    this._globalLockDurationMs = Math.max(1000, Number(globalLockDurationMs) || 120_000);
+    this._onAuditEvent = typeof onAuditEvent === 'function' ? onAuditEvent : null;
 
     let parsedPinTtlMs = null;
     if (pinTtlMs !== undefined && pinTtlMs !== null && pinTtlMs !== '') {
@@ -58,19 +185,24 @@ export class AuthManager {
     this._pinCreatedAtMs = this._nowFn();
     this._pinExpiresAtMs = parsedPinTtlMs !== null ? this._pinCreatedAtMs + parsedPinTtlMs : null;
 
-    const resolvedPin =
-      pin !== undefined && pin !== null && String(pin).trim().length > 0
-        ? String(pin).trim()
-        : generatePin(pinDigits);
+    const hasExplicitPin = pin !== undefined && pin !== null && String(pin).trim().length > 0;
+    const resolvedPin = hasExplicitPin ? String(pin).trim() : generateStrongPin(pinDigits);
 
     if (resolvedPin.length < 4) {
       throw new Error('PIN must be at least 4 characters');
+    }
+    if (rejectWeakPin && isWeakPin(resolvedPin)) {
+      const err = new Error('PIN is too weak');
+      err.code = 'ERR_WEAK_PIN';
+      throw err;
     }
 
     this._pin = resolvedPin;
     this._pinHash = hashPin(resolvedPin);
     this._sessions = new Map();
     this._failuresByIp = new Map();
+    this._globalFailureTimestamps = [];
+    this._globalLockedUntilMs = 0;
   }
 
   getPin() {
@@ -85,39 +217,154 @@ export class AuthManager {
     }
   }
 
+  _emitAudit(
+    event,
+    {
+      now = this._nowFn(),
+      remoteIp = '',
+      clientType = '',
+      clientName = '',
+      reason = '',
+      ...extra
+    } = {}
+  ) {
+    if (!this._onAuditEvent) return;
+    const normalized = normalizeRemoteIp(remoteIp);
+    const payload = {
+      ts: new Date(now).toISOString(),
+      event: String(event),
+      remoteIp: normalized || (remoteIp === 'unknown' ? 'unknown' : ''),
+      clientType: String(clientType || ''),
+      clientName: String(clientName || ''),
+      reason: String(reason || ''),
+    };
+    if (extra.scope) payload.scope = String(extra.scope);
+    if (extra.retryAfterMs !== undefined) payload.retryAfterMs = Number(extra.retryAfterMs);
+    if (extra.remainingAttempts !== undefined) {
+      payload.remainingAttempts = Number(extra.remainingAttempts);
+    }
+    try {
+      this._onAuditEvent(payload);
+    } catch {
+      // ignore audit callback errors
+    }
+  }
+
+  _computeIpLockDurationMs(strikes) {
+    const idx = Math.min(Math.max(1, strikes) - 1, DEFAULT_LOCK_MULTIPLIERS.length - 1);
+    const scaled = this._lockDurationMs * DEFAULT_LOCK_MULTIPLIERS[idx];
+    return Math.min(this._maxLockDurationMs, scaled);
+  }
+
+  _pruneGlobalFailures(now = this._nowFn()) {
+    if (this._globalLockedUntilMs > 0 && now >= this._globalLockedUntilMs) {
+      this._globalLockedUntilMs = 0;
+      this._globalFailureTimestamps = [];
+      return;
+    }
+    const cutoff = now - this._globalFailureWindowMs;
+    while (
+      this._globalFailureTimestamps.length > 0 &&
+      this._globalFailureTimestamps[0] <= cutoff
+    ) {
+      this._globalFailureTimestamps.shift();
+    }
+  }
+
   _getIpFailureState(ip, now = this._nowFn()) {
     const key = normalizeRemoteIp(ip) || 'unknown';
     let state = this._failuresByIp.get(key);
     if (!state) {
-      state = { count: 0, firstFailureAtMs: 0, lockedUntilMs: 0 };
+      state = {
+        count: 0,
+        firstFailureAtMs: 0,
+        lockedUntilMs: 0,
+        strikes: 0,
+        lastAttemptAtMs: 0,
+      };
       this._failuresByIp.set(key, state);
     }
     if (state.lockedUntilMs > 0 && now >= state.lockedUntilMs) {
       state.count = 0;
       state.firstFailureAtMs = 0;
       state.lockedUntilMs = 0;
-    } else if (state.firstFailureAtMs > 0 && now - state.firstFailureAtMs > this._failureWindowMs && state.lockedUntilMs === 0) {
+    }
+    if (
+      state.lockedUntilMs === 0 &&
+      state.strikes > 0 &&
+      state.lastAttemptAtMs > 0 &&
+      now - state.lastAttemptAtMs >= this._strikeResetQuietMs
+    ) {
+      state.strikes = 0;
+      state.count = 0;
+      state.firstFailureAtMs = 0;
+    } else if (
+      state.firstFailureAtMs > 0 &&
+      now - state.firstFailureAtMs > this._failureWindowMs &&
+      state.lockedUntilMs === 0
+    ) {
       state.count = 0;
       state.firstFailureAtMs = 0;
     }
     return { key, state };
   }
 
-  verifyPin(candidatePin, remoteIp = 'unknown') {
+  verifyPin(candidatePin, remoteIp = 'unknown', meta = {}) {
     const now = this._nowFn();
+    this._pruneGlobalFailures(now);
     const { key, state } = this._getIpFailureState(remoteIp, now);
 
-    if (state.lockedUntilMs > now) {
+    if (this._globalLockedUntilMs > now) {
+      const retryAfterMs = this._globalLockedUntilMs - now;
+      this._emitAudit('auth_locked', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: 'ERR_AUTH_LOCKED_GLOBAL',
+        scope: 'global',
+        retryAfterMs,
+      });
       return {
         ok: false,
         statusCode: 429,
         error: 'ERR_AUTH_LOCKED',
-        retryAfterMs: state.lockedUntilMs - now,
+        scope: 'global',
+        retryAfterMs,
+        remainingAttempts: 0,
+      };
+    }
+
+    if (state.lockedUntilMs > now) {
+      state.lastAttemptAtMs = now;
+      const retryAfterMs = state.lockedUntilMs - now;
+      this._emitAudit('auth_locked', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: 'ERR_AUTH_LOCKED_IP',
+        scope: 'ip',
+        retryAfterMs,
+      });
+      return {
+        ok: false,
+        statusCode: 429,
+        error: 'ERR_AUTH_LOCKED',
+        scope: 'ip',
+        retryAfterMs,
         remainingAttempts: 0,
       };
     }
 
     if (this._pinExpiresAtMs !== null && now >= this._pinExpiresAtMs) {
+      this._emitAudit('auth_fail', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: 'ERR_PIN_EXPIRED',
+      });
       return {
         ok: false,
         statusCode: 401,
@@ -135,6 +382,13 @@ export class AuthManager {
 
     if (matched) {
       this._failuresByIp.delete(key);
+      this._emitAudit('auth_success', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: '',
+      });
       return { ok: true, statusCode: 200 };
     }
 
@@ -142,23 +396,77 @@ export class AuthManager {
       state.firstFailureAtMs = now;
     }
     state.count += 1;
+    state.lastAttemptAtMs = now;
+    this._globalFailureTimestamps.push(now);
 
-    if (state.count >= this._maxFailures) {
-      state.lockedUntilMs = now + this._lockDurationMs;
+    const globalTriggered = this._globalFailureTimestamps.length >= this._globalMaxFailures;
+    const ipTriggered = state.count >= this._maxFailures;
+
+    if (ipTriggered) {
+      state.strikes += 1;
+      const ipLockMs = this._computeIpLockDurationMs(state.strikes);
+      state.lockedUntilMs = now + ipLockMs;
+      if (!globalTriggered) {
+        this._emitAudit('auth_locked', {
+          now,
+          remoteIp: key,
+          clientType: meta?.clientType,
+          clientName: meta?.clientName,
+          reason: 'ERR_AUTH_LOCKED_IP',
+          scope: 'ip',
+          retryAfterMs: ipLockMs,
+        });
+        return {
+          ok: false,
+          statusCode: 429,
+          error: 'ERR_AUTH_LOCKED',
+          scope: 'ip',
+          retryAfterMs: ipLockMs,
+          remainingAttempts: 0,
+        };
+      }
+    }
+
+    if (globalTriggered) {
+      this._globalLockedUntilMs = now + this._globalLockDurationMs;
+      this._emitAudit('auth_locked', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: 'ERR_AUTH_LOCKED_GLOBAL',
+        scope: 'global',
+        retryAfterMs: this._globalLockDurationMs,
+      });
       return {
         ok: false,
         statusCode: 429,
         error: 'ERR_AUTH_LOCKED',
-        retryAfterMs: this._lockDurationMs,
+        scope: 'global',
+        retryAfterMs: this._globalLockDurationMs,
         remainingAttempts: 0,
       };
     }
 
+    const remainingIp = Math.max(0, this._maxFailures - state.count);
+    const remainingGlobal = Math.max(
+      0,
+      this._globalMaxFailures - this._globalFailureTimestamps.length
+    );
+    const remainingAttempts = Math.min(remainingIp, remainingGlobal);
+    this._emitAudit('auth_fail', {
+      now,
+      remoteIp: key,
+      clientType: meta?.clientType,
+      clientName: meta?.clientName,
+      reason: 'ERR_INVALID_PIN',
+      remainingAttempts,
+    });
     return {
       ok: false,
       statusCode: 401,
       error: 'ERR_INVALID_PIN',
-      remainingAttempts: Math.max(0, this._maxFailures - state.count),
+      remainingAttempts,
     };
   }
 
@@ -181,7 +489,7 @@ export class AuthManager {
   }
 
   authenticatePin(candidatePin, remoteIp = 'unknown', meta = {}) {
-    const res = this.verifyPin(candidatePin, remoteIp);
+    const res = this.verifyPin(candidatePin, remoteIp, meta);
     if (!res.ok) return res;
     const session = this.issueSession({ remoteIp, ...meta });
     return {
@@ -212,6 +520,12 @@ export class AuthManager {
   revokeToken(token) {
     if (!token || typeof token !== 'string') return false;
     return this._sessions.delete(token);
+  }
+
+  revokeAllSessions() {
+    const tokens = Array.from(this._sessions.keys());
+    this._sessions.clear();
+    return tokens;
   }
 
   extractBearerToken(req) {

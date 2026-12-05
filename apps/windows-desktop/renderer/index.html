@@ -12,7 +12,10 @@
       <div class="brand">
         <div class="brand-logo">CS</div>
         <div>
-          <div class="brand-title">CampusStream</div>
+          <div class="brand-title-row">
+            <span class="brand-title">CampusStream</span>
+            <span class="brand-version mono" id="app-version"></span>
+          </div>
           <div class="brand-sub">校园网毫秒级低延迟远控</div>
         </div>
       </div>
@@ -64,13 +67,45 @@
           </div>
         </header>
 
+        <div class="alert-banner alert-warn" id="ca-upgrade-banner" hidden>
+          <div class="alert-banner-content">
+            <div class="alert-banner-title">⚠️ 检测到旧版宽松 Root CA 证书（10 年无范围约束）</div>
+            <div class="alert-banner-desc" id="ca-upgrade-desc">
+              旧版 Root CA 缺乏 RFC 5280 私有网段约束（nameConstraints），作用域过宽。建议立即升级为 365 天私有网段限制 CA（Windows / Android 原生端无需安装 CA，仅浏览器 PWA 需重新信任）。
+            </div>
+          </div>
+          <div class="alert-banner-actions">
+            <button type="button" class="btn btn-warn btn-sm" id="btn-upgrade-ca">一键升级为 365 天私有网段限制 CA</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-ca-banner">暂不升级</button>
+          </div>
+        </div>
+
+        <div class="alert-banner alert-info" id="autostart-prompt-banner" hidden>
+          <div class="alert-banner-content">
+            <div class="alert-banner-title">💡 首次共享提示：是否设为启动软件自动共享？</div>
+            <div class="alert-banner-desc">
+              为保障校园网安全，全新安装默认不会在启动软件时自动开启共享。若您经常使用手机直连本机，可一键启用“启动软件后自动开启共享”。
+            </div>
+          </div>
+          <div class="alert-banner-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-enable-autostart-prompt">开启以后启动自动共享</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-autostart-prompt">暂不开启</button>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
-            <div class="card-title">配对连接信息与固定 PIN</div>
+            <div class="card-title-row">
+              <span class="card-title">配对连接信息与固定 PIN</span>
+              <div class="host-diag-actions">
+                <span class="badge badge-info" id="host-firewall-badge">防火墙检测中...</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-fix-firewall">修复防火墙规则</button>
+              </div>
+            </div>
 
             <div class="pin-banner">
               <div>
-                <div class="pin-label">本机固定 6 位连接码（PIN · 已本地持久化）</div>
+                <div class="pin-label">本机固定连接码（PIN · 6+位 · 已本地持久化）</div>
                 <div class="pin-value" id="host-pin">------</div>
               </div>
               <div class="pin-actions-col">
@@ -79,9 +114,10 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-regen-pin">随机重置 PIN</button>
                 </div>
                 <div class="pin-edit-row">
-                  <input type="text" id="host-pin-input" class="input input-sm mono" maxlength="6" inputmode="numeric" placeholder="自定义6位数字" />
+                  <input type="text" id="host-pin-input" class="input input-sm mono" maxlength="12" inputmode="numeric" placeholder="自定义6+位数字" />
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-set-pin">保存 PIN</button>
                 </div>
+                <div class="pin-error" id="host-pin-error" hidden></div>
               </div>
             </div>
 
@@ -98,7 +134,15 @@
                 <button type="button" class="btn btn-secondary" id="btn-copy-uri">复制配对链接</button>
               </div>
 
-              <div class="firewall-tip" id="host-firewall-tip" hidden></div>
+              <div class="host-clients-bar" id="host-clients-bar" hidden>
+                <span id="host-clients-text">当前无设备连接</span>
+                <button type="button" class="btn btn-danger btn-sm" id="btn-kick-all-main">一键断开所有控制端</button>
+              </div>
+
+              <div class="firewall-tip" id="host-firewall-tip" hidden>
+                <span id="host-firewall-tip-text"></span>
+                <button type="button" class="btn btn-warn btn-sm" id="btn-fix-firewall-banner">修复防火墙规则</button>
+              </div>
             </div>
           </div>
 
@@ -159,7 +203,7 @@
 
           <div class="daemon-prefs-row">
             <label class="pref-toggle">
-              <input type="checkbox" id="cfg-autostart-host" checked />
+              <input type="checkbox" id="cfg-autostart-host" />
               <span>启动软件后自动开启共享</span>
             </label>
             <label class="pref-toggle">
@@ -338,6 +382,7 @@
             <p class="subtitle">严格纯本地 Win32 接口检测（不访问公网 IP 或外网测速），通过 IP_UNICAST_IF=31 绑定真实物理接口</p>
           </div>
           <div class="header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-fix-firewall-net">修复防火墙规则</button>
             <button type="button" class="btn btn-secondary" id="btn-refresh-nics-2">重新探测物理网卡</button>
           </div>
         </header>

@@ -167,4 +167,16 @@ class StreamSettingsTest {
         assertNull(StreamSettings.buildDisplayHzMismatchTip(120, matched120))
         assertNull(StreamSettings.buildDisplayHzMismatchTip(120, d2))
     }
+
+    @Test
+    fun v16ImeSyncModeAndQuickHotkeyBarSettingsRoundTripAndNormalize() {
+        val s = StreamSettings(showQuickHotkeyBar = true, imeSyncMode = "DRAFT")
+        val restored = StreamSettings.fromJson(s.toJson())
+        assertTrue(restored.showQuickHotkeyBar)
+        assertEquals("draft", restored.imeSyncMode)
+
+        val invalid = StreamSettings.fromJson(JSONObject().put("imeSyncMode", "unknown"))
+        assertEquals("live", invalid.imeSyncMode)
+        assertEquals(false, invalid.showQuickHotkeyBar)
+    }
 }

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CampusStream 远控状态提示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    }
+
+    .pill-wrap {
+      width: 100%;
+      height: 100%;
+      padding: 2px 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pill {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px 0 12px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(248, 113, 113, 0.55);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      color: #f8fafc;
+      font-size: 12px;
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: #ef4444;
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+      animation: cs-pulse 1.5s infinite;
+    }
+
+    @keyframes cs-pulse {
+      0% {
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+      }
+      70% {
+        box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+      }
+      100% {
+        box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+      }
+    }
+
+    .label {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 500;
+      letter-spacing: 0.1px;
+    }
+
+    .btn-kick {
+      flex-shrink: 0;
+      border: 1px solid rgba(252, 165, 165, 0.45);
+      background: linear-gradient(135deg, #dc2626, #b91c1c);
+      color: #ffffff;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      line-height: 1.2;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-kick:hover:not(:disabled) {
+      background: linear-gradient(135deg, #ef4444, #dc2626);
+    }
+
+    .btn-kick:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+
+    .btn-kick:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+  </style>
+</head>
+<body>
+  <div class="pill-wrap">
+    <div class="pill">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span class="label" id="indicator-label">正在被 远程设备 远程控制</span>
+      <button type="button" class="btn-kick" id="btn-kick-all">一键断开</button>
+    </div>
+  </div>
+
+  <script>
+    const api = window.campusDesktop;
+    const labelEl = document.getElementById('indicator-label');
+    const kickBtn = document.getElementById('btn-kick-all');
+
+    function renderIndicator(payload) {
+      const label = (payload && payload.label) ? String(payload.label) : '远程设备';
+      const count = Number(payload?.activeClients || 0);
+      const text = count > 1
+        ? `正在被 ${label} 等 ${count} 台设备远程控制`
+        : `正在被 ${label} 远程控制`;
+      labelEl.textContent = text;
+      labelEl.title = text;
+      kickBtn.disabled = false;
+      kickBtn.textContent = '一键断开';
+    }
+
+    kickBtn.addEventListener('click', async () => {
+      kickBtn.disabled = true;
+      kickBtn.textContent = '断开中...';
+      try {
+        await api?.disconnectAllClients?.();
+      } catch {
+        kickBtn.disabled = false;
+        kickBtn.textContent = '一键断开';
+      }
+    });
+
+    api?.onIndicatorUpdate?.(renderIndicator);
+    api?.getIndicatorState?.().then(renderIndicator).catch(() => {});
+  </script>
+</body>
+</html>

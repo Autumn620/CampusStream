@@ -18,6 +18,9 @@ host-certs/
 apps/android-client/keystore/
 apps/android-client/local.properties
 e2e_tests/reports/artifacts/
+e2e_tests/reports/results.json
+e2e_tests/reports/results.md
+benchmarks/reports/*.json
 
 # ==============================================================================
 # Dependencies, Virtual Environments, Toolchains & Build Outputs

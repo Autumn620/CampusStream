@@ -11,15 +11,21 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -29,11 +35,16 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.campusstream.android.R
+import com.campusstream.android.input.AndroidKeyMapper
+import com.campusstream.android.input.ImeSyncEngine
 import com.campusstream.android.input.TouchInputHandler
+import com.campusstream.android.input.TouchInputHandler.ModifierState
 import com.campusstream.android.input.TouchInputHandler.StickyModifier
 import com.campusstream.android.media.HardwareVideoDecoder
 import com.campusstream.android.media.NativeAudioPlayer
@@ -43,6 +54,8 @@ import com.campusstream.android.net.HudStats
 import com.campusstream.android.net.RemoteDisplayInfo
 import com.campusstream.android.net.RemotePresetInfo
 import com.campusstream.android.protocol.CrPacket
+import com.campusstream.android.storage.CustomHotkey
+import com.campusstream.android.storage.CustomHotkeyStore
 import com.campusstream.android.storage.DeviceStore
 import com.campusstream.android.storage.SavedHostDevice
 import com.campusstream.android.storage.StreamSettings
@@ -100,6 +113,24 @@ class RemoteSessionActivity :
     private lateinit var btnVmLeft: Button
     private lateinit var btnVmRight: Button
     private lateinit var btnVmDragLock: Button
+    private lateinit var btnVmKeyboard: Button
+
+    private lateinit var remoteImeView: RemoteImeView
+    private lateinit var quickHotkeyBar: LinearLayout
+    private lateinit var quickHotkeyBarContainer: LinearLayout
+    private lateinit var btnQuickBarKeyboard: TextView
+
+    private lateinit var keyboardAccessoryBar: LinearLayout
+    private lateinit var btnKbModeToggle: TextView
+    private lateinit var txtImeComposingPreview: TextView
+    private lateinit var accessoryModifierButtons: Map<StickyModifier, TextView>
+    private lateinit var accessoryPinnedContainer: LinearLayout
+    private lateinit var btnKbAddHotkey: TextView
+    private lateinit var btnKbHide: TextView
+    private lateinit var kbDraftRow: LinearLayout
+    private lateinit var edtKbDraft: EditText
+    private lateinit var btnKbDraftSend: TextView
+    private lateinit var btnKbDraftSendEnter: TextView
 
     private lateinit var floatingBall: FrameLayout
     private lateinit var drawerScrim: View
@@ -124,6 +155,10 @@ class RemoteSessionActivity :
     private lateinit var btnDrawerAudio: TextView
 
     private lateinit var modifierButtons: Map<StickyModifier, TextView>
+    private lateinit var switchHotkeyQuickBar: MaterialSwitch
+    private lateinit var btnHotkeyAdd: TextView
+    private lateinit var btnHotkeyReset: TextView
+    private lateinit var hotkeyDynamicContainer: LinearLayout
     private lateinit var settingsBinder: StreamSettingsBinder
 
     private var textureDecoderSurface: Surface? = null
@@ -134,8 +169,10 @@ class RemoteSessionActivity :
     private val surfaceDrawMetrics = SurfaceDrawMetrics()
     private lateinit var audioPlayer: NativeAudioPlayer
     private lateinit var touchHandler: TouchInputHandler
+    private lateinit var imeSyncEngine: ImeSyncEngine
     private lateinit var store: DeviceStore
     private lateinit var settingsStore: StreamSettingsStore
+    private lateinit var hotkeyStore: CustomHotkeyStore
 
     private lateinit var currentSettings: StreamSettings
     private var host: String = ""
@@ -149,6 +186,8 @@ class RemoteSessionActivity :
     private var activeCodecName: String = "h264"
     private var activeTabIndex: Int = 0
     private var drawerOpen: Boolean = false
+    private var keyboardOpen: Boolean = false
+    private var lastImeBottomPx: Int = 0
     private var suppressDrawerSwitchEvents: Boolean = false
     private var userDisconnecting: Boolean = false
     private var pendingPresetPushAfterConnect: Boolean = false
@@ -176,6 +215,23 @@ class RemoteSessionActivity :
             virtualMouseBar.animate().alpha(BAR_IDLE_ALPHA).setDuration(300L).start()
         }
     }
+    private val fadeQuickHotkeyBarRunnable = Runnable {
+        if (quickHotkeyBar.visibility == View.VISIBLE) {
+            quickHotkeyBar.animate().alpha(BAR_IDLE_ALPHA).setDuration(300L).start()
+        }
+    }
+    private val lockedModifierKeepaliveRunnable = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            val hasLocked = StickyModifier.entries.any {
+                touchHandler.getModifierState(it) == ModifierState.LOCKED
+            }
+            if (hasLocked) {
+                touchHandler.reassertStickyModifiers()
+                uiHandler.postDelayed(this, 600L)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -196,6 +252,7 @@ class RemoteSessionActivity :
 
         store = DeviceStore(this)
         settingsStore = StreamSettingsStore(this)
+        hotkeyStore = CustomHotkeyStore(this)
         currentSettings = settingsStore.load()
         preferUdp = if (intent.hasExtra(EXTRA_PREFER_UDP)) {
             intent.getBooleanExtra(EXTRA_PREFER_UDP, currentSettings.preferUdp)
@@ -249,13 +306,28 @@ class RemoteSessionActivity :
             onModifiersChanged = { updateModifierUi() },
         )
 
+        imeSyncEngine = ImeSyncEngine(
+            sendKey = { sc, vk, ext, down -> client?.sendKey(sc, vk, ext, down) },
+            sendKeyCombo = { keys -> touchHandler.sendKeyComboRespectingModifiers(keys) },
+            sendTextUtf8 = { text -> client?.sendTextUtf8(text) },
+            getActiveModifiers = { touchHandler.activeModifierKeySpecs() },
+            clearOneShotModifiers = { touchHandler.consumeOneShotModifiers() },
+            onComposingChanged = { composing ->
+                runOnUiThread { updateComposingPreviewUi(composing) }
+            },
+        )
+        remoteImeView.bindEngine(imeSyncEngine)
+
         applyLocalSettings(currentSettings, initial = true)
         wireVideoContainer()
         wireHudPill()
         wireStatusAndDisconnectUi()
         wireFloatingMouseBar()
+        wireQuickHotkeyBar()
+        wireImeAndAccessoryBar()
         wireFloatingBall()
         wireDrawer()
+        refreshHotkeyViews()
         setupBackNavigation()
 
         floatingBall.post {
@@ -306,6 +378,29 @@ class RemoteSessionActivity :
         btnVmLeft = findViewById(R.id.btn_vm_left)
         btnVmRight = findViewById(R.id.btn_vm_right)
         btnVmDragLock = findViewById(R.id.btn_vm_drag_lock)
+        btnVmKeyboard = findViewById(R.id.btn_vm_keyboard)
+
+        remoteImeView = findViewById(R.id.remote_ime_view)
+        quickHotkeyBar = findViewById(R.id.quick_hotkey_bar)
+        quickHotkeyBarContainer = findViewById(R.id.quick_hotkey_bar_container)
+        btnQuickBarKeyboard = findViewById(R.id.btn_quick_bar_keyboard)
+
+        keyboardAccessoryBar = findViewById(R.id.keyboard_accessory_bar)
+        btnKbModeToggle = findViewById(R.id.btn_kb_mode_toggle)
+        txtImeComposingPreview = findViewById(R.id.txt_ime_composing_preview)
+        accessoryModifierButtons = mapOf(
+            StickyModifier.CTRL to findViewById(R.id.btn_acc_ctrl),
+            StickyModifier.ALT to findViewById(R.id.btn_acc_alt),
+            StickyModifier.SHIFT to findViewById(R.id.btn_acc_shift),
+            StickyModifier.WIN to findViewById(R.id.btn_acc_win),
+        )
+        accessoryPinnedContainer = findViewById(R.id.accessory_pinned_container)
+        btnKbAddHotkey = findViewById(R.id.btn_kb_add_hotkey)
+        btnKbHide = findViewById(R.id.btn_kb_hide)
+        kbDraftRow = findViewById(R.id.kb_draft_row)
+        edtKbDraft = findViewById(R.id.edt_kb_draft)
+        btnKbDraftSend = findViewById(R.id.btn_kb_draft_send)
+        btnKbDraftSendEnter = findViewById(R.id.btn_kb_draft_send_enter)
 
         floatingBall = findViewById(R.id.floating_ball)
         drawerScrim = findViewById(R.id.drawer_scrim)
@@ -341,6 +436,10 @@ class RemoteSessionActivity :
             StickyModifier.SHIFT to findViewById(R.id.btn_mod_shift),
             StickyModifier.WIN to findViewById(R.id.btn_mod_win),
         )
+        switchHotkeyQuickBar = findViewById(R.id.switch_hotkey_quick_bar)
+        btnHotkeyAdd = findViewById(R.id.btn_hotkey_add)
+        btnHotkeyReset = findViewById(R.id.btn_hotkey_reset)
+        hotkeyDynamicContainer = findViewById(R.id.hotkey_dynamic_container)
 
         settingsBinder = StreamSettingsBinder(findViewById(R.id.drawer_settings_include))
     }
@@ -348,10 +447,10 @@ class RemoteSessionActivity :
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (drawerOpen) {
-                    closeDrawer()
-                } else {
-                    userDisconnectAndFinish()
+                when {
+                    drawerOpen -> closeDrawer()
+                    keyboardOpen -> closeSoftKeyboard()
+                    else -> userDisconnectAndFinish()
                 }
             }
         })
@@ -445,14 +544,23 @@ class RemoteSessionActivity :
         requestHighRefreshRateWindow(currentSettings.fps)
         applyHudMode(currentSettings.hudMode)
         updateModeUi()
+        updateQuickHotkeyBarVisibility()
+        updateKeyboardModeUi()
         if (initial || prevRenderer != currentSettings.rendererMode) {
             applyRendererMode(currentSettings.rendererMode)
         }
     }
 
     private fun wireStatusAndDisconnectUi() {
-        hostStatusBanner.setOnClickListener {
-            hideHostStatusBanner()
+        hostStatusBanner.setOnClickListener { v ->
+            if (activeStatusBannerType == "DISPLAY_WAKING") {
+                performHapticTap(v)
+                client?.sendMouseRel(0, 0, 0, 0)
+                client?.requestIdr(force = true)
+                Toast.makeText(this, "已发送唤醒信号", Toast.LENGTH_SHORT).show()
+            } else {
+                hideHostStatusBanner()
+            }
         }
         btnOverlayReconnect.setOnClickListener { v ->
             performHapticTap(v)
@@ -496,7 +604,7 @@ class RemoteSessionActivity :
         val shouldClear = when (bannerType) {
             "SECURE_DESKTOP_ACTIVE" ->
                 System.currentTimeMillis() - secureDesktopShownAtMs >= 500L
-            "CAPTURE_ERROR", "STREAM_START_ERROR", "SECURE_DESKTOP_RECOVERING" -> true
+            "CAPTURE_ERROR", "STREAM_START_ERROR", "SECURE_DESKTOP_RECOVERING", "DISPLAY_WAKING" -> true
             else -> false
         }
         if (!shouldClear) return
@@ -692,12 +800,20 @@ class RemoteSessionActivity :
         cardModeTrackpad.setBackgroundResource(
             if (mode == TouchInputHandler.Mode.TRACKPAD) R.drawable.bg_card_selected else R.drawable.bg_card_dark
         )
-        val showBar = mode == TouchInputHandler.Mode.VIRTUAL_MOUSE && currentSettings.showFloatingMouseBar
+        val showBar = !keyboardOpen && mode == TouchInputHandler.Mode.VIRTUAL_MOUSE && currentSettings.showFloatingMouseBar
         virtualMouseBar.visibility = if (showBar) View.VISIBLE else View.GONE
         if (showBar) {
             wakeFloatingMouseBar()
         }
         syncCursorOverlay()
+    }
+
+    private fun updateQuickHotkeyBarVisibility() {
+        val show = !keyboardOpen && currentSettings.showQuickHotkeyBar && hotkeyStore.pinned().isNotEmpty()
+        quickHotkeyBar.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            wakeQuickHotkeyBar()
+        }
     }
 
     private fun updateZoomPillsUi() {
@@ -716,10 +832,35 @@ class RemoteSessionActivity :
     }
 
     private fun updateModifierUi() {
-        for ((mod, btn) in modifierButtons) {
-            val active = touchHandler.isModifierActive(mod)
-            btn.setBackgroundResource(if (active) R.drawable.bg_chip_active else R.drawable.bg_chip_idle)
-            btn.setTextColor(Color.parseColor(if (active) "#38BDF8" else "#E2E8F0"))
+        var anyLocked = false
+        val applyToMap: (Map<StickyModifier, TextView>) -> Unit = { map ->
+            for ((mod, btn) in map) {
+                val state = touchHandler.getModifierState(mod)
+                when (state) {
+                    ModifierState.OFF -> {
+                        btn.text = mod.label
+                        btn.setBackgroundResource(R.drawable.bg_chip_idle)
+                        btn.setTextColor(Color.parseColor("#E2E8F0"))
+                    }
+                    ModifierState.ONE_SHOT -> {
+                        btn.text = "${mod.label}•"
+                        btn.setBackgroundResource(R.drawable.bg_chip_active)
+                        btn.setTextColor(Color.parseColor("#38BDF8"))
+                    }
+                    ModifierState.LOCKED -> {
+                        anyLocked = true
+                        btn.text = "${mod.label}🔒"
+                        btn.setBackgroundResource(R.drawable.bg_chip_locked)
+                        btn.setTextColor(Color.parseColor("#FDE68A"))
+                    }
+                }
+            }
+        }
+        applyToMap(modifierButtons)
+        applyToMap(accessoryModifierButtons)
+        uiHandler.removeCallbacks(lockedModifierKeepaliveRunnable)
+        if (anyLocked) {
+            uiHandler.postDelayed(lockedModifierKeepaliveRunnable, 600L)
         }
     }
 
@@ -930,6 +1071,255 @@ class RemoteSessionActivity :
             touchHandler.toggleDragLock()
             syncCursorOverlay()
         }
+
+        btnVmKeyboard.setOnClickListener { v ->
+            wakeFloatingMouseBar()
+            performHapticTap(v)
+            openSoftKeyboard()
+        }
+    }
+
+    private fun wakeQuickHotkeyBar() {
+        uiHandler.removeCallbacks(fadeQuickHotkeyBarRunnable)
+        quickHotkeyBar.animate().cancel()
+        quickHotkeyBar.alpha = 1.0f
+        uiHandler.postDelayed(fadeQuickHotkeyBarRunnable, IDLE_FADE_DELAY_MS)
+    }
+
+    private fun wireQuickHotkeyBar() {
+        var barDownRawX = 0f
+        var barDownRawY = 0f
+        var startTx = 0f
+        var startTy = 0f
+        findViewById<TextView>(R.id.handle_quick_hotkey_bar).setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    barDownRawX = ev.rawX
+                    barDownRawY = ev.rawY
+                    startTx = quickHotkeyBar.translationX
+                    startTy = quickHotkeyBar.translationY
+                    wakeQuickHotkeyBar()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val parentW = rootContainer.width.coerceAtLeast(1).toFloat()
+                    val parentH = rootContainer.height.coerceAtLeast(1).toFloat()
+                    val minTx = -quickHotkeyBar.left.toFloat()
+                    val maxTx = (parentW - quickHotkeyBar.right.toFloat()).coerceAtLeast(minTx)
+                    val minTy = -quickHotkeyBar.top.toFloat()
+                    val maxTy = (parentH - quickHotkeyBar.bottom.toFloat()).coerceAtLeast(minTy)
+                    quickHotkeyBar.translationX = (startTx + (ev.rawX - barDownRawX)).coerceIn(minTx, maxTx)
+                    quickHotkeyBar.translationY = (startTy + (ev.rawY - barDownRawY)).coerceIn(minTy, maxTy)
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    wakeQuickHotkeyBar()
+                    true
+                }
+                else -> true
+            }
+        }
+        btnQuickBarKeyboard.setOnClickListener { v ->
+            wakeQuickHotkeyBar()
+            performHapticTap(v)
+            openSoftKeyboard()
+        }
+    }
+
+    private fun wireImeAndAccessoryBar() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && imeBottom > 0
+            applyImeInsetsState(imeVisible, imeBottom)
+            insets
+        }
+
+        ViewCompat.setWindowInsetsAnimationCallback(
+            rootContainer,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+                ): WindowInsetsCompat {
+                    val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    val imeVisible = imeBottom > 0
+                    applyImeInsetsState(imeVisible, imeBottom)
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    super.onEnd(animation)
+                    val rootInsets = ViewCompat.getRootWindowInsets(rootContainer) ?: return
+                    val imeBottom = rootInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    val imeVisible = rootInsets.isVisible(WindowInsetsCompat.Type.ime()) && imeBottom > 0
+                    applyImeInsetsState(imeVisible, imeBottom)
+                }
+            },
+        )
+
+        for ((mod, btn) in accessoryModifierButtons) {
+            btn.setOnClickListener { v ->
+                performHapticTap(v)
+                touchHandler.tapOneShotModifier(mod)
+            }
+            btn.setOnLongClickListener { v ->
+                performHapticTap(v)
+                touchHandler.longPressModifier(mod)
+                true
+            }
+        }
+
+        btnKbModeToggle.setOnClickListener { v ->
+            performHapticTap(v)
+            val nextMode = if (currentSettings.imeSyncMode == "draft") "live" else "draft"
+            currentSettings = settingsStore.update { it.copy(imeSyncMode = nextMode) }
+            imeSyncEngine.onFinishComposingText()
+            updateKeyboardModeUi()
+            if (nextMode == "draft") {
+                edtKbDraft.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(edtKbDraft, InputMethodManager.SHOW_IMPLICIT)
+            } else {
+                remoteImeView.showKeyboard()
+            }
+            keyboardAccessoryBar.post {
+                if (keyboardOpen && lastImeBottomPx > 0) {
+                    applyImeInsetsState(true, lastImeBottomPx)
+                }
+            }
+        }
+
+        btnKbAddHotkey.setOnClickListener { v ->
+            performHapticTap(v)
+            showHotkeyEditor(existing = null)
+        }
+
+        btnKbHide.setOnClickListener { v ->
+            performHapticTap(v)
+            closeSoftKeyboard()
+        }
+
+        btnKbDraftSend.setOnClickListener { v ->
+            performHapticTap(v)
+            flushDraftInput(pressEnter = false)
+        }
+        btnKbDraftSendEnter.setOnClickListener { v ->
+            performHapticTap(v)
+            flushDraftInput(pressEnter = true)
+        }
+        edtKbDraft.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                flushDraftInput(pressEnter = true)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun applyImeInsetsState(imeVisible: Boolean, imeBottomPx: Int) {
+        val cleanBottom = if (imeVisible) imeBottomPx.coerceAtLeast(0) else 0
+        val wasOpen = keyboardOpen
+        lastImeBottomPx = cleanBottom
+        keyboardOpen = imeVisible
+
+        if (imeVisible && cleanBottom > 0) {
+            val lp = keyboardAccessoryBar.layoutParams as FrameLayout.LayoutParams
+            if (lp.bottomMargin != cleanBottom) {
+                lp.bottomMargin = cleanBottom
+                keyboardAccessoryBar.layoutParams = lp
+            }
+            if (keyboardAccessoryBar.visibility != View.VISIBLE) {
+                keyboardAccessoryBar.visibility = View.VISIBLE
+            }
+            virtualMouseBar.visibility = View.GONE
+            quickHotkeyBar.visibility = View.GONE
+
+            val density = resources.displayMetrics.density
+            val barH = keyboardAccessoryBar.height.takeIf { it > 0 }
+                ?: ((if (currentSettings.imeSyncMode == "draft") 94f else 48f) * density).roundToInt()
+            val totalOverlap = (cleanBottom + barH).toFloat()
+            val focusY = if (touchHandler.mode == TouchInputHandler.Mode.TRACKPAD) null else touchHandler.cursorYNorm
+            touchHandler.viewport.setImeBottomOverlap(totalOverlap, focusYNorm = focusY, marginPx = 36f * density)
+            applyViewportTransform()
+
+            if (keyboardAccessoryBar.height == 0) {
+                keyboardAccessoryBar.post {
+                    if (keyboardOpen && lastImeBottomPx > 0) {
+                        applyImeInsetsState(true, lastImeBottomPx)
+                    }
+                }
+            }
+        } else {
+            if (keyboardAccessoryBar.visibility != View.GONE) {
+                keyboardAccessoryBar.visibility = View.GONE
+            }
+            if (wasOpen) {
+                imeSyncEngine.onFinishComposingText()
+                remoteImeView.clearFocus()
+                edtKbDraft.clearFocus()
+                touchHandler.viewport.setImeBottomOverlap(0f)
+                applyViewportTransform()
+                updateModeUi()
+                updateQuickHotkeyBarVisibility()
+                hideSystemBars()
+            }
+        }
+    }
+
+    private fun updateKeyboardModeUi() {
+        val isDraft = currentSettings.imeSyncMode == "draft"
+        btnKbModeToggle.text = if (isDraft) "草稿" else "实时"
+        btnKbModeToggle.setBackgroundResource(if (isDraft) R.drawable.bg_chip_locked else R.drawable.bg_chip_active)
+        btnKbModeToggle.setTextColor(Color.parseColor(if (isDraft) "#FDE68A" else "#38BDF8"))
+        kbDraftRow.visibility = if (isDraft) View.VISIBLE else View.GONE
+        updateComposingPreviewUi(if (isDraft) "" else imeSyncEngine.composingText)
+    }
+
+    private fun updateComposingPreviewUi(composing: String) {
+        if (composing.isBlank() || currentSettings.imeSyncMode == "draft") {
+            txtImeComposingPreview.visibility = View.GONE
+            txtImeComposingPreview.text = ""
+        } else {
+            txtImeComposingPreview.text = "拼音: $composing"
+            txtImeComposingPreview.visibility = View.VISIBLE
+        }
+    }
+
+    private fun flushDraftInput(pressEnter: Boolean) {
+        val txt = edtKbDraft.text?.toString().orEmpty()
+        if (txt.isNotEmpty()) {
+            imeSyncEngine.sendPlainText(txt)
+            edtKbDraft.setText("")
+        }
+        if (pressEnter) {
+            touchHandler.tapKeyRespectingModifiers(0x1C, 0x0D, false)
+        }
+    }
+
+    private fun openSoftKeyboard() {
+        if (drawerOpen) closeDrawer()
+        keyboardOpen = true
+        updateKeyboardModeUi()
+        if (currentSettings.imeSyncMode == "draft") {
+            edtKbDraft.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            edtKbDraft.post {
+                imm.showSoftInput(edtKbDraft, InputMethodManager.SHOW_IMPLICIT)
+            }
+        } else {
+            remoteImeView.showKeyboard()
+        }
+    }
+
+    private fun closeSoftKeyboard() {
+        imeSyncEngine.onFinishComposingText()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        val token = currentFocus?.windowToken ?: remoteImeView.windowToken ?: rootContainer.windowToken
+        imm.hideSoftInputFromWindow(token, 0)
+        remoteImeView.clearFocus()
+        edtKbDraft.clearFocus()
+        applyImeInsetsState(false, 0)
     }
 
     private fun openDrawer() {
@@ -982,6 +1372,7 @@ class RemoteSessionActivity :
         switchCtrlMouseBar.isChecked = currentSettings.showFloatingMouseBar
         switchCtrlAutoFollow.isChecked = currentSettings.cursorAutoFollowZoom
         switchCtrlHaptic.isChecked = currentSettings.hapticEnabled
+        switchHotkeyQuickBar.isChecked = currentSettings.showQuickHotkeyBar
         suppressDrawerSwitchEvents = false
 
         btnDrawerAudio.text = if (audioPlayer.muted) "声音: 静音" else "声音: 开启"
@@ -1055,7 +1446,7 @@ class RemoteSessionActivity :
 
         findViewById<View>(R.id.btn_drawer_keyboard).setOnClickListener {
             closeDrawer()
-            showTextInputDialog()
+            openSoftKeyboard()
         }
         findViewById<View>(R.id.btn_drawer_clipboard).setOnClickListener {
             closeDrawer()
@@ -1079,47 +1470,59 @@ class RemoteSessionActivity :
             userDisconnectAndFinish()
         }
 
-        // Tab 2: Sticky modifiers + hotkey grid
+        // Tab 2: Sticky/one-shot modifiers + customizable hotkeys
         for ((mod, btn) in modifierButtons) {
             btn.setOnClickListener { v ->
                 performHapticTap(v)
-                touchHandler.toggleStickyModifier(mod)
+                touchHandler.tapOneShotModifier(mod)
+            }
+            btn.setOnLongClickListener { v ->
+                performHapticTap(v)
+                touchHandler.longPressModifier(mod)
+                true
             }
         }
         findViewById<View>(R.id.btn_mod_clear).setOnClickListener { v ->
             performHapticTap(v)
             touchHandler.clearStickyModifiers()
         }
-
-        wireHotkey(R.id.btn_hk_esc, 0x01, 0x1B, false)
-        wireHotkey(R.id.btn_hk_tab, 0x0F, 0x09, false)
-        wireHotkey(R.id.btn_hk_enter, 0x1C, 0x0D, false)
-        wireHotkey(R.id.btn_hk_backspace, 0x0E, 0x08, false)
-        wireHotkey(R.id.btn_hk_win, 0x5B, 0x5B, true)
-        wireHotkey(R.id.btn_hk_f11, 0x57, 0x7A, false)
-        wireHotkey(R.id.btn_hk_left, 0x4B, 0x25, true)
-        wireHotkey(R.id.btn_hk_up, 0x48, 0x26, true)
-        wireHotkey(R.id.btn_hk_down, 0x50, 0x28, true)
-        wireHotkey(R.id.btn_hk_right, 0x4D, 0x27, true)
-
-        wireHotkeyCombo(R.id.btn_hk_alt_tab, listOf(Triple(0x38, 0xA4, false), Triple(0x0F, 0x09, false)))
-        wireHotkeyCombo(R.id.btn_hk_win_d, listOf(Triple(0x5B, 0x5B, true), Triple(0x20, 0x44, false)))
-        wireHotkeyCombo(R.id.btn_hk_ctrl_c, listOf(Triple(0x1D, 0xA2, false), Triple(0x2E, 0x43, false)))
-        wireHotkeyCombo(R.id.btn_hk_ctrl_v, listOf(Triple(0x1D, 0xA2, false), Triple(0x2F, 0x56, false)))
-        wireHotkeyCombo(R.id.btn_hk_ctrl_z, listOf(Triple(0x1D, 0xA2, false), Triple(0x2C, 0x5A, false)))
-        wireHotkeyCombo(R.id.btn_hk_ctrl_a, listOf(Triple(0x1D, 0xA2, false), Triple(0x1E, 0x41, false)))
-        wireHotkeyCombo(R.id.btn_hk_ctrl_s, listOf(Triple(0x1D, 0xA2, false), Triple(0x1F, 0x53, false)))
-        wireHotkeyCombo(
-            R.id.btn_hk_taskmgr,
-            listOf(Triple(0x1D, 0xA2, false), Triple(0x2A, 0xA0, false), Triple(0x01, 0x1B, false)),
-        )
+        switchHotkeyQuickBar.setOnCheckedChangeListener { _, checked ->
+            if (suppressDrawerSwitchEvents) return@setOnCheckedChangeListener
+            currentSettings = settingsStore.update { it.copy(showQuickHotkeyBar = checked) }
+            updateQuickHotkeyBarVisibility()
+            if (checked && hotkeyStore.pinned().isEmpty()) {
+                Toast.makeText(this, "当前暂无固定热键，长按快捷键可「固定到快捷栏」", Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnHotkeyAdd.setOnClickListener { v ->
+            performHapticTap(v)
+            showHotkeyEditor(existing = null)
+        }
+        btnHotkeyReset.setOnClickListener { v ->
+            performHapticTap(v)
+            AlertDialog.Builder(this)
+                .setTitle("恢复默认快捷键")
+                .setMessage("将恢复所有默认快捷键与置顶配置，自定义快捷键将被移除，确认继续？")
+                .setPositiveButton("恢复默认") { _, _ ->
+                    hotkeyStore.resetDefaults()
+                    refreshHotkeyViews()
+                    Toast.makeText(this, "已恢复默认快捷键", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+                .window?.setBackgroundDrawableResource(R.drawable.bg_card_dark)
+        }
 
         // Tab 3: Apply Moonlight / Sunshine settings live
         findViewById<MaterialButton>(R.id.btn_apply_stream_settings).setOnClickListener { v ->
             performHapticTap(v)
             val prevTransportUdp = activeTransportName == "udp"
             val saved = settingsStore.save(
-                settingsBinder.readSettings().copy(touchMode = touchHandler.mode.name)
+                settingsBinder.readSettings().copy(
+                    touchMode = touchHandler.mode.name,
+                    showQuickHotkeyBar = currentSettings.showQuickHotkeyBar,
+                    imeSyncMode = currentSettings.imeSyncMode,
+                )
             )
             applyLocalSettings(saved)
             preferUdp = saved.preferUdp
@@ -1140,17 +1543,172 @@ class RemoteSessionActivity :
         }
     }
 
-    private fun wireHotkey(viewId: Int, scancode: Int, vk: Int, extended: Boolean) {
-        findViewById<View>(viewId).setOnClickListener { v ->
-            performHapticTap(v)
-            touchHandler.tapKeyRespectingModifiers(scancode, vk, extended)
+    private fun executeCustomHotkey(hotkey: CustomHotkey) {
+        val keys = hotkey.toTripleList()
+        if (keys.size == 1) {
+            val k = keys[0]
+            touchHandler.tapKeyRespectingModifiers(k.first, k.second, k.third)
+        } else if (keys.size > 1) {
+            touchHandler.sendKeyComboRespectingModifiers(keys)
         }
     }
 
-    private fun wireHotkeyCombo(viewId: Int, keys: List<Triple<Int, Int, Boolean>>) {
-        findViewById<View>(viewId).setOnClickListener { v ->
-            performHapticTap(v)
-            touchHandler.sendKeyComboRespectingModifiers(keys)
+    private fun showHotkeyEditor(existing: CustomHotkey?) {
+        HotkeyEditorDialog.show(
+            context = this,
+            existing = existing,
+            onSave = { saved ->
+                hotkeyStore.addOrUpdate(saved)
+                refreshHotkeyViews()
+                Toast.makeText(this, "已保存快捷键「${saved.label}」", Toast.LENGTH_SHORT).show()
+            },
+            onDelete = { removed ->
+                hotkeyStore.delete(removed.id)
+                refreshHotkeyViews()
+                Toast.makeText(this, "已删除「${removed.label}」", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    private fun showHotkeyActionsMenu(hotkey: CustomHotkey) {
+        val pinLabel = if (hotkey.pinnedToBar) "取消固定到快捷栏" else "固定到快捷栏"
+        val items = arrayOf("编辑快捷键", pinLabel, "向前/上移动", "向后/下移动", "删除快捷键")
+        AlertDialog.Builder(this)
+            .setTitle(hotkey.label)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showHotkeyEditor(hotkey)
+                    1 -> {
+                        hotkeyStore.togglePin(hotkey.id)
+                        refreshHotkeyViews()
+                    }
+                    2 -> {
+                        hotkeyStore.moveById(hotkey.id, -1)
+                        refreshHotkeyViews()
+                    }
+                    3 -> {
+                        hotkeyStore.moveById(hotkey.id, +1)
+                        refreshHotkeyViews()
+                    }
+                    4 -> {
+                        hotkeyStore.delete(hotkey.id)
+                        refreshHotkeyViews()
+                    }
+                }
+            }
+            .show()
+            .window?.setBackgroundDrawableResource(R.drawable.bg_card_dark)
+    }
+
+    private fun createPinnedBarChip(hotkey: CustomHotkey, wakeQuickBar: Boolean): TextView {
+        val dp = { v: Int -> (v * resources.displayMetrics.density).toInt() }
+        return TextView(this).apply {
+            text = hotkey.label
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 11f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_chip_idle)
+            setPadding(dp(9), 0, dp(9), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(32),
+            ).apply { marginEnd = dp(4) }
+            setOnClickListener { v ->
+                if (wakeQuickBar) wakeQuickHotkeyBar()
+                performHapticTap(v)
+                executeCustomHotkey(hotkey)
+            }
+            setOnLongClickListener { v ->
+                if (wakeQuickBar) wakeQuickHotkeyBar()
+                performHapticTap(v)
+                showHotkeyActionsMenu(hotkey)
+                true
+            }
+        }
+    }
+
+    private fun refreshHotkeyViews() {
+        val allHotkeys = hotkeyStore.list()
+        val pinned = allHotkeys.filter { it.pinnedToBar }
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        // 1. Accessory bar pinned chips & 2. Optional floating quick hotkey bar
+        accessoryPinnedContainer.removeAllViews()
+        quickHotkeyBarContainer.removeAllViews()
+        for (hk in pinned) {
+            accessoryPinnedContainer.addView(createPinnedBarChip(hk, wakeQuickBar = false))
+            quickHotkeyBarContainer.addView(createPinnedBarChip(hk, wakeQuickBar = true))
+        }
+        updateQuickHotkeyBarVisibility()
+
+        // 3. Drawer Tab 2 dynamic 2-column grid of all CustomHotkey items
+        hotkeyDynamicContainer.removeAllViews()
+        var idx = 0
+        while (idx < allHotkeys.size) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(6) }
+            }
+            for (col in 0 until 2) {
+                val hk = allHotkeys.getOrNull(idx + col)
+                if (hk == null) {
+                    val spacer = View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            if (col == 0) marginEnd = dp(6)
+                        }
+                    }
+                    row.addView(spacer)
+                } else {
+                    val itemBox = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setBackgroundResource(if (hk.pinnedToBar) R.drawable.bg_card_selected else R.drawable.bg_chip_idle)
+                        setPadding(dp(8), dp(0), dp(4), dp(0))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                            if (col == 0) marginEnd = dp(6)
+                        }
+                        setOnClickListener { v ->
+                            performHapticTap(v)
+                            executeCustomHotkey(hk)
+                        }
+                        setOnLongClickListener { v ->
+                            performHapticTap(v)
+                            showHotkeyActionsMenu(hk)
+                            true
+                        }
+                    }
+                    val labelView = TextView(this).apply {
+                        text = if (hk.pinnedToBar) "★ ${hk.label}" else hk.label
+                        setTextColor(Color.parseColor(if (hk.pinnedToBar) "#38BDF8" else "#F8FAFC"))
+                        textSize = if (hk.label.length >= 11) 11f else 12f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    val moreBtn = TextView(this).apply {
+                        text = "⋯"
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        textSize = 14f
+                        gravity = Gravity.CENTER
+                        layoutParams = LinearLayout.LayoutParams(dp(26), dp(34))
+                        setOnClickListener { v ->
+                            performHapticTap(v)
+                            showHotkeyActionsMenu(hk)
+                        }
+                    }
+                    itemBox.addView(labelView)
+                    itemBox.addView(moreBtn)
+                    row.addView(itemBox)
+                }
+            }
+            hotkeyDynamicContainer.addView(row)
+            idx += 2
         }
     }
 
@@ -1200,30 +1758,6 @@ class RemoteSessionActivity :
                 client?.selectDisplay(displays[idx].id)
                 closeDrawer()
             }
-            .show()
-    }
-
-    private fun showTextInputDialog() {
-        val et = EditText(this).apply {
-            hint = "输入中文或英文发送至 Windows"
-        }
-        AlertDialog.Builder(this)
-            .setTitle("发送文字到 Windows")
-            .setView(et)
-            .setPositiveButton("发送") { _, _ ->
-                val txt = et.text?.toString().orEmpty()
-                if (txt.isNotEmpty()) {
-                    client?.sendTextUtf8(txt)
-                }
-            }
-            .setNeutralButton("发送+回车") { _, _ ->
-                val txt = et.text?.toString().orEmpty()
-                if (txt.isNotEmpty()) {
-                    client?.sendTextUtf8(txt)
-                }
-                touchHandler.tapKeyRespectingModifiers(0x1C, 0x0D, false)
-            }
-            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -1465,6 +1999,15 @@ class RemoteSessionActivity :
                         )
                     }
                 }
+                "DISPLAY_WAKING" -> {
+                    if (activeStatusBannerType != "SECURE_DESKTOP_ACTIVE") {
+                        activeStatusBannerType = statusType
+                        showHostStatusBanner(
+                            "电脑屏幕休眠静态中，正在唤醒画面...",
+                            autoDismissMs = 8000L,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1609,6 +2152,38 @@ class RemoteSessionActivity :
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val isLocalSystemKey = code == KeyEvent.KEYCODE_BACK ||
+            code == KeyEvent.KEYCODE_VOLUME_UP ||
+            code == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            code == KeyEvent.KEYCODE_VOLUME_MUTE ||
+            code == KeyEvent.KEYCODE_POWER ||
+            code == KeyEvent.KEYCODE_HEADSETHOOK
+        val modalShowing = activePinDialog?.isShowing == true || activeCertDialog?.isShowing == true
+        val inDraftInput = currentFocus === edtKbDraft
+        if (!isLocalSystemKey && !drawerOpen && !modalShowing && !inDraftInput &&
+            event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD
+        ) {
+            val spec = AndroidKeyMapper.mapKeyEvent(event)
+            if (spec != null) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (event.repeatCount == 0 || !spec.isModifier) {
+                            client?.sendKey(spec.scancode, spec.vk, spec.extended, true)
+                        }
+                        return true
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        client?.sendKey(spec.scancode, spec.vk, spec.extended, false)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onStart() {
         super.onStart()
         hideSystemBars()
@@ -1636,6 +2211,7 @@ class RemoteSessionActivity :
 
     override fun onPause() {
         super.onPause()
+        imeSyncEngine.onFinishComposingText()
         touchHandler.clearStickyModifiers()
         touchHandler.releaseAllVirtualButtons()
     }

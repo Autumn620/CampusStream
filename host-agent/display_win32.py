@@ -601,13 +601,14 @@ def get_display_by_id(display_id: str | None = None) -> dict[str, Any]:
     displays = list_displays(include_detached=False)
     if not displays:
         raise RuntimeError("No active attached displays found")
-    if not display_id:
+    clean_id = display_id.strip() if isinstance(display_id, str) else ""
+    if not clean_id:
         for d in displays:
             if d["isPrimary"]:
                 return d
         return displays[0]
     for d in displays:
-        if d["id"].lower() == display_id.strip().lower():
+        if d["id"].lower() == clean_id.lower():
             return d
     raise KeyError(f"Display '{display_id}' not found among active displays: {[d['id'] for d in displays]}")
 

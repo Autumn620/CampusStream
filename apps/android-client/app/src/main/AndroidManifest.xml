@@ -34,7 +34,8 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="false"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.CampusStream.Fullscreen" />
+            android:theme="@style/Theme.CampusStream.Fullscreen"
+            android:windowSoftInputMode="adjustNothing|stateHidden" />
 
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

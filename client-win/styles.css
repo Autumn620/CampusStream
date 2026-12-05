@@ -490,6 +490,13 @@ textarea:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+
+.win-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .win-action-grid,
@@ -499,14 +506,141 @@ textarea:focus {
   gap: 8px;
 }
 
-.win-hotkey-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.win-action-grid .cs-btn,
-.win-hotkey-grid .cs-btn {
+.win-action-grid .cs-btn {
   padding: 7px 8px;
   text-align: center;
+}
+
+.win-hotkey-item {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+}
+
+.win-hotkey-trigger {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 8px;
+  text-align: center;
+}
+
+.win-hotkey-name {
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-hotkey-combo {
+  font-size: 10px;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-hotkey-del {
+  flex-shrink: 0;
+  padding: 0 7px;
+  font-size: 11px;
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(127, 29, 29, 0.28);
+}
+
+.win-hotkey-del:hover {
+  border-color: rgba(239, 68, 68, 0.78);
+  background: rgba(153, 27, 27, 0.56);
+}
+
+.win-hotkey-creator {
+  margin-top: 2px;
+  padding: 10px;
+  border-radius: 10px;
+  background: rgba(7, 11, 20, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.win-hotkey-creator-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.win-hotkey-preview {
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
+}
+
+.win-hotkey-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.win-hotkey-mods {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.win-mod-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.86);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.win-mod-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.win-mod-check:has(input:checked) {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+}
+
+.win-hotkey-creator-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.win-hotkey-creator-actions .win-drawer-hint {
+  margin-right: auto;
+  color: #fca5a5;
 }
 
 .win-inline-field {

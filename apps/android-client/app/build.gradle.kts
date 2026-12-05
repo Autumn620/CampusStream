@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+import java.util.Properties
+
 android {
     namespace = "com.campusstream.android"
     compileSdk = 34
@@ -11,24 +13,47 @@ android {
         applicationId = "com.campusstream.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 8
+        versionName = "1.7.0"
     }
 
-    signingConfigs {
-        create("release") {
-            val ksFile = file("../keystore/campusstream-release.jks")
-            storeFile = ksFile
-            storePassword = System.getenv("CS_KEYSTORE_PASS") ?: "campusstream2026"
-            keyAlias = "campusstream"
-            keyPassword = System.getenv("CS_KEY_PASS") ?: "campusstream2026"
+    val localProps = Properties().apply {
+        val propsFile = rootProject.file("local.properties")
+        if (propsFile.isFile) {
+            propsFile.inputStream().use { stream -> load(stream) }
+        }
+    }
+
+    fun readSigningSecret(key: String): String? {
+        val envVal = System.getenv(key)
+        if (!envVal.isNullOrBlank()) return envVal
+        val propVal = localProps.getProperty(key)
+        return if (!propVal.isNullOrBlank()) propVal else null
+    }
+
+    val releaseKeystoreFile = file("../keystore/campusstream-release.jks")
+    val releaseStorePass = readSigningSecret("CS_KEYSTORE_PASS")
+    val releaseKeyPass = readSigningSecret("CS_KEY_PASS")
+    val hasReleaseSigning =
+        releaseKeystoreFile.isFile && !releaseStorePass.isNullOrBlank() && !releaseKeyPass.isNullOrBlank()
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePass
+                keyAlias = "campusstream"
+                keyPassword = releaseKeyPass
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"

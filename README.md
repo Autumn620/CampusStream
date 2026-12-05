@@ -1,241 +1,171 @@
-# CampusStream (`campus_remote_desktop`)
+# CampusStream (`v1.7.0`)
 
-A modular, low-latency, high-bandwidth remote desktop system built specifically for daily personal multi-device control on university campus networks — supporting **Windows-to-Windows** and **Mobile/Tablet PWA-to-Windows** over multi-subnet campus LANs even when `Meta` TUN (`198.18.0.0/15`), `Sangfor aTrust`, or local proxies are active.
-
----
-
-## 桌面端与 Android 独立客户端快速上手（无需浏览器）
-
-现在已打包完成 **Windows 一体化桌面客户端** 与 **Android 原生 APK**，双击或安装即可直接互控，无需手动开网页或配置浏览器：
-
-1. **Windows 桌面端（主控 / 被控二合一，v1.5.0）**
-   - 直接运行 **`dist/windows/CampusStream/CampusStream.exe`** 或双击便捷启动脚本 **`dist/windows/启动CampusStream.bat`**。
-   - **7x24 常驻后台守护、系统托盘与固定 PIN（v1.5.0 新增）**：配置与固定 6 位连接码 PIN 本地持久化在系统用户目录（`%APPDATA%\CampusStream\host-config.json`，绝不写入 Git 仓库），支持界面自定义修改或随机重置 PIN，已配对手机重连无需重新扫码；启动后默认自动开启共享并使用 `powerSaveBlocker` 防止系统休眠节流；关闭主窗口默认最小化到 Windows 系统托盘后台运行（支持 `--minimized` 静默托盘启动，托盘菜单支持打开主界面、复制固定 PIN、开关共享、管理员重启、开机自启与彻底退出）。
-   - **管理员提权与免 UAC 开机自启（v1.5.0 新增）**：主机面板实时标识当前权限状态（`🛡️ 管理员模式已开启` vs `⚠️ 普通权限`），支持 1 键 **「以管理员权限重启」**（取消 UAC 授权时安全保持原实例运行），并支持普通登录自启及管理员模式下的计划任务高权限自启（`CampusStreamAutoStart`）。
-   - **显示器真实刷新率检测与 1 键切换（v1.5.0 新增）**：面板展示主显示器当前分辨率、真实刷新率及支持刷新率列表（`supportedHz`）；当选用 `90/120fps` 串流而显示器仍处于 `59/60Hz` 时自动提醒，并提供 1 键切换至 `120Hz` 等高刷档位（仅手动点击触发，启动或自检绝不自动改写显示器设置）。
-   - **「共享本机（被控端）」**：自动仅绑定物理校园网卡，展示本机 IP、固定 6 位 PIN 码、配对二维码及 `campusrdp://v1/...` 配对链接；内建 **Sunshine 风格可折叠高级串流设置**（分辨率档位、30/60/90/120 FPS、4–150 Mbps 码率滑块、H.264/H.265、VBR/CBR、1/3/5s GOP、0%/15%/25% UDP FEC 冗余）并自动本地持久化。
-   - **「连接设备（主控端）」与 UU 风格无遮挡控屏 UI（v1.5.0 增强）**：支持手动输入对端校园网 IP + PIN 码、粘贴配对链接，或一键连接历史保存设备；内置独立远控窗口采用 **顶部居中自动隐藏半透明拉手药丸**（支持 `Pin` 置顶）+ **右侧滑出控制与设置抽屉** + **三态 HUD**；新增 **UAC 安全桌面 / UIPI 管理员提示非阻塞横幅** 与 **断线自动重连循环**（支持立即重试或取消），底层强制通过 `IP_UNICAST_IF` 物理网卡直连。
-   - **「校园网卡隔离状态」**：离线展示已识别的物理校园网卡与被过滤的虚拟/TUN 网卡（如 `Meta` TUN `198.18.0.0/15`、`169.254.0.0/16`），不请求任何公网 IP。
-
-2. **UDP CRCF 交织异或前向纠错（v1.4.0）**
-   - 针对校园 Wi-Fi 突发微丢包，UDP 媒体链路在 `CRCK` 分片基础上新增兼容的 `18` 字节小端 **`CRCF` 交织异或 FEC 校验分片**（支持 `0% / 15% / 25%` 冗余及超短尾分片精确恢复）与帧内平滑发包节流；客户端零等待即时重构丢失分组并在 HUD 中实时显示 `FEC +N` 恢复帧数。
-
-2. **Android 原生客户端（手机 / 平板控 Windows，v1.3.0）**
-   - 将 **`dist/android/CampusStream-android.apk`**（包名 `com.campusstream.android`，支持 Android 8.0 / API 26 及以上）拷贝至手机或平板安装。
-   - 打开 App 后，点击**扫码配对**直接扫描 Windows 桌面端二维码，或手动输入校园网 IP 与 6 位 PIN 码连接（首次可一键信任主机证书指纹，免手动安装系统根证书）。
-   - **VSync 平滑锁帧 + 真实 60fps 遥测（v1.3.0 新增）**：Android 端采用 `Choreographer` VSync `FramePacer`（最大 2 帧深度防堆积，抑制 Wi-Fi TCP 突发拥塞导致的多帧同 VSync 覆盖掉帧）、`MediaCodec` 零重排序与高通/联发科/海思低延迟解码提示、`TCP_NODELAY` + 2MiB 接收缓冲，以及 `onSurfaceTextureUpdated` 实测屏幕刷新统计（HUD 诚实展示 `显XX/解XXfps · p95 XXms`），工具栏支持一键切换 **`平滑锁帧: 开 / 关`** 与 **`编码: H.264 / H.265`**。
-   - **宿主端零拷贝与智能 VBR**：`ultra` 档位启用原生分辨率零拷贝 `ddagrab -> NVENC`（避免 Windows `hwmap=direct:cuda` 失效触发的 CPU `hwdownload`），`smooth`/`balanced`/`ultra` 采用上限约束 VBR + `-dpb_size 1`，静止画面码率从 20Mbps 降至 KB/s 级，消除校园 Wi-Fi 队头拥塞。
-   - **虚拟鼠标 + 悬浮鼠标条 + 双指缩放**：默认进入 **`虚拟鼠标`** 模式（可视鼠标光标 + 速度自适应平滑移动 + 可拖拽悬浮鼠标条：`左键`、`滚轮`、`右键`、`拖选`锁定），支持 **`鼠标 / 直触 / 触控板`** 顶栏一键切换；并支持 **1x–5x 双指捏合缩放**与**双指拖动画布**。
-   - **防花屏连续帧解码与传输**：默认启用 **`WSS稳定`** 通道（连续帧序号校验 + `MediaCodec` CSD 初始化 + 断帧自动等待并请求关键帧，绝不将残缺 P 帧送入解码器），工具栏支持切换 **`通道: WSS稳定 / UDP极速`**，开启 UDP 丢包时自动回退为 WSS。
+面向高校校园网多网卡环境的低延迟远程桌面系统——无需公网服务器中转，即使电脑同时开着 Clash / Mihomo TUN 或校园 VPN，也能通过物理校园网卡直连实现 **Windows 互控** 与 **Android 手机 / 平板远程控屏**。
 
 ---
 
-## Key Features
+## 核心特性
 
-- **Millisecond-Level Low Latency**: `11.362 ms` p50 end-to-end loopback latency (`S1 Capture 0.562 ms` + `S2 Encode 3.718 ms` + `S_ipc 0.291 ms` + `S3 Transport 0.537 ms` + `S4 Decode 6.047 ms`), powered by FFmpeg `ddagrab` (DXGI Desktop Duplication) + NVIDIA `h264_nvenc` / `hevc_nvenc` (`-preset p1 -tune ull -zerolatency 1 -delay:v 0 -bf 0 -rc cbr`) with automatic `libx264` CPU fallback.
-- **High-Bitrate Saturation & Live Preset Switching**: `4` live-switchable presets (`smooth`, `balanced`, `ultra`, `max`) plus custom bitrates up to `250 Mbps`. Overlapped worker swap switches presets in `178–233 ms` with **0 session disconnects**, sustaining `160.21 Mbps` CBR goodput (`100.1%` of 160 Mbps target).
-- **Cross-Platform Control**:
-  - **Windows Desktop Client (`client-win/`)**: Local `IP_UNICAST_IF`-pinned UDP + WSS bridge (`http://127.0.0.1:<port>`) launching a frameless Edge/Chrome `--app` window with `WebCodecs` (`OffscreenCanvas` Worker), `WebAudio`, Pointer Lock (`F9`), Keyboard Lock, NIC selector, live stats HUD, and bidirectional clipboard sync (`<= 1 MiB`).
-  - **Mobile / Tablet PWA (`client-mobile/`)**: Responsive touch/tablet web app with `Direct Touch` vs `Virtual Trackpad` mode, 2-finger scroll/right-click/pinch-zoom, floating modifier & function-key bar, hidden `<textarea>` IME keyboard bridge, QR pairing (`BarcodeDetector`), and one-tap `/ca.crt` Root CA trust instructions.
-- **Campus Network Isolation & Cross-Subnet Discovery**:
-  - **Strictly Local-Only NIC Detection**: Inspects physical Ethernet/Wi-Fi Win32 attributes (`GetAdaptersAddresses` + `GetIfEntry2`) offline — never probes public IPs (`curl`) or external latency.
-  - **`Meta` TUN & `aTrust` Bypass**: Pins UDP/TCP sockets using Winsock `IP_UNICAST_IF = 31` (`htonl(ifIndex)`) so cross-subnet campus traffic (`10.21.35.x <-> 10.21.161.y`) never leaks into `198.18.0.0/15` or local HTTP proxies (`127.0.0.1:7897`).
-  - **Cross-Subnet Discovery**: Multi-NIC `campusrdp://v1/...` URI + QR bundle + 6-digit PIN + staggered endpoint racer + optional metadata-only rendezvous directory (`network/rendezvous.js`, PIN never transmitted) + local Root CA TLS (`isSecureContext` for `WebCodecs`).
-- **Super Screen (R5) Multi-Monitor Control & Empirical Evaluation (`super-screen/`)**:
-  - Implements `IDisplayTopologyProvider` (`listDisplays`, `setActiveStreamDisplay`, safe `SetDisplayConfig` `switchTopology`) without touching third-party `oem165.inf` (`GameViewer Virtual Display Adapter`), and gates virtual display driver attachment behind objective live RAM/VRAM/Admin/NVENC checks (`docs/SUPER_SCREEN_EVALUATION.md`).
-
----
-
-## Architecture & Module Map
-
-```
-[Host Display (ddagrab)] ──> [FFmpeg NVENC / libx264] ──(16B CRPC)──> [Host Daemon (transport/)]
-[Host Audio (WASAPI)]   ──> [PyAudioWPatch / Opus/PCM] ──(16B CRPC)──┘   │
-                                                                         │
-   ├──(Pinned UDP via IP_UNICAST_IF=31, 40B CR + 16B CRCK)──────────────> [Win Client Bridge (127.0.0.1)] ──> [Edge/Chrome WebCodecs]
-   └──(Pinned WSS/TLS via Physical NIC + Local Root CA)─────────────────> [Mobile/Tablet Browser PWA (WebCodecs + Touch/Trackpad)]
-                                                                         │
-[Client Mouse / Keyboard / Touch / Preset / Clipboard] ──(Control WS/CRUI)──> [SendInput + Watchdog + Clipboard]
-```
-
-| Directory / File | Role |
-|---|---|
-| `network/` | Offline 5-stage physical NIC classifier, MinGW64 C++17 `win_net_native.node` (`IP_UNICAST_IF = 31`, `GetBestRoute2`), `proxy_guard.js`, `tls_ca.js`, `discovery.js`, `rendezvous.js` |
-| `host-agent/` | Python `VideoCaptureEngine` (`ddagrab` + NVENC/CPU overlapped swap), `PyAudioWPatch` WASAPI loopback, `SendInput` + held-key watchdog, Win32 display enum, clipboard, `CRPC` IPC |
-| `transport/` | `host_daemon.js` (HTTPS/WSS + static client mounts + `/ca.crt` + REST APIs + UDP `48444` `CRDP`/`CRUH`/`CRUA`/`CRUK`/`CRUI` + `CRCK` chunking + NTP clock sync) |
-| `benchmarks/` | Repeatable latency (`S1..S4`), CBR bandwidth saturation, and live preset-switch benchmark scripts & reports |
-| `client-shared/` | Shared `WebCodecs` `OffscreenCanvas` worker, `AudioWorklet` PCM player, JPEG/MSE fallback, stats HUD, clipboard & input protocol |
-| `client-win/` | Windows local `IP_UNICAST_IF`-pinned client bridge + Edge/Chrome `--app` launcher |
-| `client-mobile/` | Mobile/Tablet PWA (`manifest.webmanifest`, `sw.js`, Direct Touch / Virtual Trackpad, IME bridge, QR scanner, CA guide) |
-| `super-screen/` | `display_topology.{py,js}` (`IDisplayTopologyProvider`), `evaluate_superscreen.{py,js}`, `reports/superscreen_eval_latest.json` |
-| `scripts/` | One-click `.ps1`/`.bat` launchers (`start-host`, `start-client`), `check-network.ps1`, `check-workspace-integrity.ps1` |
-| `docs/` | `OSS_EVALUATION.md`, `CAMPUS_NETWORK.md`, `SUPER_SCREEN_EVALUATION.md` |
-| `vendor/ffmpeg/` | Portable `Gyan.FFmpeg 9.1-essentials_build` (`ffmpeg.exe`, `ffprobe.exe`, `LICENSE`, `README.txt`) |
-| `unit_tests/` | Per-module Node.js (`node:test`) and Python (`pytest` / `unittest`) suites |
+- **物理校园网卡直连，无视 TUN / 代理拦截**
+  - 基于 Winsock `IP_UNICAST_IF = 31` 将媒体与控制流量严格钉选到物理有线或 Wi-Fi 网卡。
+  - 自动过滤 `Meta` TUN（`198.18.0.0/15`）、`Sangfor aTrust` 与本地 HTTP 代理（`127.0.0.1:7897`），**零公网中转、零公网 IP 探测**。
+- **硬件加速低延迟与抗 Wi-Fi 丢包**
+  - 被控端使用 Windows `ddagrab` + NVIDIA NVENC（自动回退 `libx264` CPU 编码），支持 `smooth` / `balanced` / `ultra` / `max` 4 档画质在线无缝切换。
+  - UDP 链路内置 `18` 字节 **`CRCF` 交织异或前向纠错（FEC）** 与开机/休眠息屏 `DISPLAY_WAKING` 自动唤醒恢复。
+- **自包含打包，免配置 Python / FFmpeg**
+  - Windows 安装包与便携版已内置独立 `campus-host-agent.exe` 与便携 FFmpeg，不依赖开发机 `.venv` 或 `uv` 环境。
+- **原生 Android 端 + 浏览器 PWA 备用端**
+  - Android 原生端支持 `虚拟鼠标 / 直触 / 触控板`、双指缩放、实时系统输入法同步（`ImeSyncEngine`）、自定义组合快捷键与 VSync 平滑锁帧（`H.264` / `H.265`）。
+  - 另内置 `/mobile/` 浏览器 PWA，方便 iPadOS 或免安装临时访问。
 
 ---
 
-## Hardware & Software Requirements
+## 界面预览
 
-- **Host (Controlled Windows PC)**:
-  - Windows 10 / 11 (verified on **Windows 11 Home China 10.0.26200 Build 26200**)
-  - NVIDIA GPU with NVENC (`RTX 4060 Laptop GPU` verified) or CPU fallback (`libx264`)
-  - **Node.js `>= 24.0.0`** (`v24.21.0` verified; use `npm.cmd` in PowerShell when execution policy is `Restricted`)
-  - **Python `3.12–3.13`** (`3.13.12` in `.venv`) + **`uv`**
-  - **Portable FFmpeg 9.1** at `vendor/ffmpeg/bin/ffmpeg.exe` (verified via `host-agent/ffmpeg_setup.py --check`)
-  - Optional: `C:\mingw64\bin\g++.exe` (`14.2.0`) if rebuilding `network/native/win_net_native.node`
-- **Windows Control Client**: Windows 10/11 + Node.js 24 + Microsoft Edge or Google Chrome.
-- **Mobile / Tablet Control Client**: Modern browser supporting `WebCodecs` & `AudioWorklet` (Android Chrome/Edge, iPadOS/iOS Safari 16.4+) over campus Wi-Fi/LAN.
+> 界面截图目录：[`docs/screenshots/`](docs/screenshots/)（实机界面截图将随后续 Release 更新补充）。
+
+- **Windows 桌面端**：集成「共享本机（被控端）」「连接设备（主控端）」「校园网卡隔离状态」三大标签页，支持系统托盘后台驻留与按需管理员提权；建立远控连接后主屏顶部自动出现置顶控制提示条。
+- **Android 原生端**：横屏低延迟画布搭配可拖拽悬浮鼠标条、贴合键盘顶部的实时拼音/热键辅助栏与右上角性能 HUD。
 
 ---
 
-## Quick Start & Pairing
+## 30 秒快速开始
 
-### 1. Environment Check
-Run from `d:\agentwork\微开发\campus_remote_desktop`:
+前往 GitHub Releases 下载对应版本的 `v1.7.0` 发行包即可直接使用，无需搭建源码环境：
 
-```powershell
-Set-Location -LiteralPath "d:\agentwork\微开发\campus_remote_desktop"
-npm.cmd install
-uv sync
-uv run python host-agent/ffmpeg_setup.py --check
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-network.ps1
-```
-
-### 2. One-Click Launchers (`scripts/`)
-
-- **Start Host** (double-click `scripts\start-host.bat` or run via PowerShell):
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-host.ps1 --nic auto --preset balanced
-  # Dry-run check without starting daemon:
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-host.ps1 --dry-run
-  ```
-- **Start Windows Client** (`scripts\start-client.bat` or PowerShell):
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-client.ps1 --uri "campusrdp://v1/..."
-  # Or connect by host IP + PIN:
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-client.ps1 --host 10.21.35.181 --port 48443 --pin 123456
-  ```
-
-### 3. Step-by-Step Host Startup
-
-```powershell
-npm.cmd run start:host -- --nic auto --preset balanced
-```
-The host daemon binds only validated physical campus NICs (default HTTPS/WSS `48443`, UDP `48444`) and prints the bound ports, 6-digit pairing `PIN`, and `campusrdp://v1/...` URI to stdout, while `GET /api/pairing` (and `/mobile/`) provides the QR code payload.
-
-Useful host flags:
-- `--nic <ifIndex|ip|auto>` (pin specific campus NIC)
-- `--allow-loopback` (enable `127.0.0.1` for local testing)
-- `--source ddagrab|testpattern`, `--encoder-mode auto|nvenc|cpu`, `--audio-source wasapi|synthetic|off`
-- `--rendezvous-url http://<campus-ip>:48450 --room-code <CODE>` (optional cross-subnet directory registration)
-
-### 4. Step-by-Step Windows Client Pairing
-
-1. Start the client with the host URI, host IP+PIN, or rendezvous room:
-   ```powershell
-   npm.cmd run start:client -- --uri "campusrdp://v1/..."
-   # Or via rendezvous:
-   npm.cmd run start:client -- --rendezvous http://10.21.35.181:48450 --room MYROOM --pin 123456
-   ```
-2. The local bridge (`http://127.0.0.1:<ephemeral>`) automatically pins outbound UDP & TLS sockets via `IP_UNICAST_IF` and opens an Edge/Chrome `--app` window (`isSecureContext === true`).
-3. **Controls & Shortcuts**:
-   - Press **`F9`** (or click the Pointer Lock toggle) to lock relative mouse capture for gaming/3D apps; press `Esc` or `F9` to release.
-   - Press **`Ctrl+Alt+Shift+Q`** (escape hatch) to release held keys, Pointer Lock, and Keyboard Lock without disconnecting the stream (use the **Disconnect** button to close the session).
-   - Use the top toolbar to switch quality presets live, choose active display, sync clipboard, or inspect `S1..S4` latency in the HUD.
-
-### 5. Step-by-Step Mobile / Tablet PWA Pairing & `/ca.crt` Root CA Trust
-
-`WebCodecs` requires a trusted HTTPS secure context (`isSecureContext === true`). Follow these steps once per mobile device:
-
-1. Ensure the mobile/tablet is on campus Wi-Fi and open `https://<host-campus-ip>:48443/mobile/` (or scan the host QR code).
-2. Download the local Root CA from **`https://<host-campus-ip>:48443/ca.crt`** (or tap **Download /ca.crt** on the pairing screen).
-3. Install & trust the Root CA certificate on your device:
-   - **Android**: *Settings -> Security (or Biometrics & security) -> Encryption & credentials -> Install a certificate -> CA certificate -> Install anyway -> select `campusstream-root-ca.crt`*.
-   - **iOS / iPadOS**: Open `/ca.crt` in Safari -> *Allow* profile download -> *Settings -> General -> VPN & Device Management -> CampusStream Root CA -> Install* -> then go to *Settings -> General -> About -> Certificate Trust Settings* and **enable full trust** for `CampusStream Root CA`.
-   - **Windows (if browsing directly in Edge/Chrome)**: `certutil -addstore -f Root campusstream-root-ca.crt`.
-4. Reload `https://<host-campus-ip>:48443/mobile/` (confirm TLS padlock without warnings), enter the **6-digit PIN** (or tap **Scan QR**), and optionally choose **Add to Home Screen** to install as a standalone PWA.
-5. Toggle between **Direct Touch** and **Virtual Trackpad** modes; use 2-finger tap for right-click, 2-finger drag to scroll, 2-finger pinch to zoom, and the floating key bar for `Ctrl`/`Alt`/`Win`/`Esc`/IME text input.
+| 端侧 | 下载产物 | 适用说明 |
+|---|---|---|
+| **Windows 安装版（推荐）** | `CampusStream-Setup-1.7.0.exe` | 支持自定义安装目录，安装时自动写入**仅限私网作用域**的防火墙规则 |
+| **Windows 便携版** | `CampusStream-1.7.0-win-x64-portable.zip` | 解压即用 `CampusStream.exe`；若防火墙拦截，点击界面「一键修复校园网防火墙」 |
+| **Android 手机 / 平板端** | `CampusStream-android.apk` | 支持 Android 8.0（API 26）及以上系统，扫码或输入 PIN 直连，免装根证书 |
+| **浏览器 PWA 备用端** | `https://<被控端IP>:48443/mobile/` | 适用 iPadOS / 临时网页访问，首次需按页面提示导入受限 `/ca.crt` |
 
 ---
 
-## Quality Presets (`host-agent/presets.json`)
+## 3 步完成配对连接
 
-| Preset ID | Resolution | FPS | Target Bitrate / RC | Codec | Live Switch |
-|---|---|---|---|---|---|
-| `smooth` | `1280x720` | `30` | `4,000 kbps` (`VBR`, max `6,000`) | `h264_nvenc` (auto `libx264` fallback) | Yes (`< 250 ms`) |
-| `balanced` *(default)* | `1920x1080` | `60` | `12,000 kbps` (`VBR`, max `18,000`) | `h264_nvenc` | Yes (`< 250 ms`) |
-| `ultra` | `2560x1440` (`native`, zero-copy) | `60` | `25,000 kbps` (`VBR`, max `37,500`, `GOP 3s`, `FEC 15%`) | `h264_nvenc` / `hevc_nvenc` | Yes (`< 250 ms`) |
-| `max` | `2560x1440` (`native`) | `60` / `120` | `120,000 kbps` (`CBR`, configurable `500–250,000 kbps`) | `h264_nvenc` / `hevc_nvenc` | Yes (`< 250 ms`) |
+### 第 1 步：在被控 Windows 电脑开启共享
+
+1. 运行 **CampusStream**，进入 **「共享本机（被控端）」** 标签页。
+2. 点击 **「开启共享」**。
+   - 出于校园网安全考虑，全新安装默认 `autoStartHost: false`（启动时不自动暴露端口）；首次手动开启后会提示是否开启「以后启动自动共享」。
+3. 页面随即生成当前物理校园网 IP、固定 6 位连接码（PIN）、配对二维码和 `campusrdp://v1/...` 配对链接。
+
+### 第 2 步：在主控端扫码或输入 PIN 连接
+
+- **Android 手机 / 平板**：
+  1. 打开 App 点击 **「扫码配对」** 扫描桌面端二维码（或手动输入校园网 IP 与 6 位 PIN）。
+  2. 首次连接同一台电脑时，确认并信任主机 TLS 证书指纹即可（**无需安装系统根证书**）。
+- **另一台 Windows 电脑**：
+  1. 打开 CampusStream 切换到 **「连接设备（主控端）」**。
+  2. 输入对端 IP + 6 位 PIN，或直接粘贴 `campusrdp://v1/...` 配对链接点击连接。
+- **浏览器 PWA 备用端（iPadOS / 免装 App）**：
+  1. 同一校园网下用浏览器打开 `https://<被控端IP>:48443/mobile/`。
+  2. 点击下载受限 `/ca.crt` 根证书，并在系统证书管理中安装并开启信任：
+     - **iOS / iPadOS**：Safari 下载描述文件 -> *设置 -> 通用 -> VPN 与设备管理* 安装 -> *关于本机 -> 证书信任设置* 中开启完全信任。
+     - **Android Chrome / Edge**：*设置 -> 安全 -> 加密与凭据 -> 安装证书 -> CA 证书* 选择 `campusstream-root-ca.crt`。
+  3. 刷新 `https://<被控端IP>:48443/mobile/`（确认锁图标正常），输入 6 位 PIN 即可使用，并可添加到主屏幕作为独立 PWA。
+
+### 第 3 步：流畅操控与随时踢出断开
+
+- **Android 端操控**：默认处于 `虚拟鼠标` 模式（带可视光标与悬浮左/右/滚轮条），顶栏可一键切换 `鼠标 / 直触 / 触控板`；点击底部 `⌨` 按钮可调出实时系统输入法同步与自定义快捷键。
+- **Windows 端操控**：按 `F9` 锁定或释放相对鼠标（适合 3D/游戏），按 `Ctrl+Alt+Shift+Q` 一键释放所有按键与光标锁定；顶部居中拉手与右侧抽屉可随时切换画质与自定义快捷键。
+- **被控端一键断开**：只要有远端设备连入，被控电脑主屏顶部会显示置顶提示条 **「正在被 <设备名/IP> 远程控制 · [一键断开]」**，点击即可立即断开会话并释放所有按键。
 
 ---
 
-## Campus Network & NIC Selection
+## 画质预设与常用操作速查
 
-CampusStream strictly enforces **local-only network detection** (never curls public IP APIs or probes external latency):
+### 画质预设（远控期间可实时切换，零断线）
 
-- Inspect detected vs rejected interfaces offline:
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-network.ps1
-  ```
-- Physical interfaces such as `[8] 以太网` (`10.21.35.181/24`, `100 Mbps`) and `[9] WLAN 4` (`10.21.161.63/21`, dynamic 802.11 PHY) are accepted, while `Meta` TUN (`198.18.0.0/15`), `Sangfor aTrust VNIC`, APIPA (`169.254.0.0/16`), Wi-Fi Direct, Bluetooth, and Loopback (unless `--allow-loopback`) are rejected.
-- Force a specific physical NIC on either host or Windows client using `--nic 8` or `--nic "WLAN 4"`.
-- See **[`docs/CAMPUS_NETWORK.md`](docs/CAMPUS_NETWORK.md)** for full `IP_UNICAST_IF = 31` route pinning details, cross-subnet discovery, and proxy isolation.
-
----
-
-## Verified Benchmark & Evaluation Results
-
-### 1. Loopback Latency, CBR Saturation & Preset Switch (`benchmarks/reports/*_latest.json`)
-
-> **Environment Note**: Measured on `127.0.0.1` loopback (`--source testpattern`, `h264_nvenc`, `udp`, `RTX 4060 Laptop GPU`) per M3 verification suite.
-
-| Benchmark | Configuration | Measured Result | Acceptance Target |
+| 预设档位 | 分辨率与帧率 | 码率与模式 | 适用场景 |
 |---|---|---|---|
-| **E2E Latency (`bench_latency.js`)** | `balanced` (`1080p60`), `240` frames, `0` drops | **`p50 = 11.362 ms`**, `p95 = 13.465 ms`, `mean = 11.584 ms` (`S1=0.562 ms`, `S2=3.718 ms`, `S3=0.537 ms`, `S4=6.047 ms`; Input RTT `p50=0.760 ms`) | `<= 30 ms` (**PASS**) |
-| **Bandwidth Saturation (`bench_bandwidth.js`)** | `max` (`1440p60`), `160 Mbps` CBR target | **Wire goodput `160.21 Mbps`** (`100.1%` of 160 Mbps target), `60.16 fps`, `0%` frame loss (`Raw socket baseline: 823.01 Mbps`) | `>= 80%` (**PASS**) |
-| **Live Preset Switch (`bench_presets.js`)** | `smooth -> balanced -> ultra -> max` (`351` frames) | `6.14 -> 29.09 -> 71.76 -> 145.05 Mbps`; swap RPC `177.76–232.59 ms`; client gap `8.24–30.25 ms`; **`disconnects = 0`** | `>= 3` presets, `0` disconnects (**PASS**) |
+| `smooth` | `1280x720 @ 30fps` | `4 Mbps`（`VBR`） | 宿舍/教学楼弱网或省流量 |
+| `balanced` *(默认)* | `1920x1080 @ 60fps` | `12 Mbps`（`VBR`） | 日常办公、写代码、浏览器阅读 |
+| `ultra` | `2560x1440 @ 60fps` | `25 Mbps`（`VBR` 零拷贝） | 高清桌面、视频预览、高分屏 |
+| `max` | `2560x1440 @ 60/120fps` | `120 Mbps`（`CBR`，最高 `250 Mbps`） | 有线校园网极限低延迟与高帧率操控 |
 
-Reproduce anytime:
-```powershell
-npm.cmd run bench:all
-```
+### 常用手势与快捷键
 
-### 2. Super Screen (R5) Empirical Evaluation (`docs/SUPER_SCREEN_EVALUATION.md`)
-
-- **Decision**: **`IMPLEMENT`** core Win32 multi-monitor control (`super-screen/display_topology.{py,js}`) and **`DEFER`** bundled `IddCx` virtual display driver installation based on live host gates (`IsAdminElevated=false`, no CampusStream MIT VDD installed, free physical RAM `2.143 GiB < 2.50 GiB`, `1440p60` passes real-time at `125.79 fps` / `2.097x` while `4K@120` `lavfi` throughput fails `< 114 fps` at `92.77 fps`, and active primary display `\\.\DISPLAY1` runs at `59.951 Hz` creating DWM mismatch risk — exact free RAM, throughput, and active display Hz reflect live host state at evaluation time; re-run `npm.cmd run eval:superscreen` to refresh). Third-party `oem165.inf` (`GameViewer Virtual Display Adapter`) is strictly protected and untouched.
-- Reproduce anytime:
-  ```powershell
-  npm.cmd run eval:superscreen
-  ```
-
-### 3. Automated Test Suites
-
-```powershell
-npm.cmd run test:network      # M1 Node.js network & IP_UNICAST_IF tests
-npm.cmd run test:network:py   # M1 Python network tests
-.venv\Scripts\python.exe -m pytest unit_tests/host_agent -v  # M2 Python host-agent tests
-npm.cmd run test:transport    # M3 Node.js transport & daemon integration tests
-npm.cmd run test:clients      # M4 Windows & Mobile PWA client tests (headless Edge WebCodecs)
-npm.cmd run test:super-screen # M5 Super Screen, scripts, docs & workspace integrity tests
-npm.cmd test                  # Full Node.js runner across M1–M5 (prefer sequential test:network, test:transport, test:clients, test:super-screen for FFmpeg-spawning suites)
-```
+| 平台 | 操作 / 快捷键 | 功能说明 |
+|---|---|---|
+| **Android 触屏** | 单指拖动 / 悬浮条 `左键·滚轮·右键·拖选` | 虚拟鼠标精准点击、拖拽框选与网页滚动 |
+| **Android 触屏** | 双指捏合 / 双指拖动 | `1x–5x` 画面放大与局部细节平移 |
+| **Android 键盘** | 底部 `⌨` 按钮 + `[实时 / 草稿]` | 本地拼音组词上屏、换行/退格与 `Ctrl/Alt/Win` 单次或锁定组合键 |
+| **Windows 控屏** | `F9` / `Ctrl+Alt+Shift+Q` | 切换相对鼠标锁定 / 紧急释放卡住按键与鼠标锁定 |
+| **Windows 控屏** | 顶部居中拉手 + 右侧抽屉 | 切换画质、通道（`UDP` / `WSS`）、自定义组合快捷键与显示刷新率 |
 
 ---
 
-## Documentation & Attribution
+## 校园网安全模型（Campus LAN Security Model）
 
-- **[`docs/OSS_EVALUATION.md`](docs/OSS_EVALUATION.md)** — Comparison of Sunshine, Apollo, Moonlight-qt/web, RustDesk, MediaMTX, go2rtc, TigerVNC/noVNC, and Win11 Home RDP vs CampusStream.
-- **[`docs/CAMPUS_NETWORK.md`](docs/CAMPUS_NETWORK.md)** — Multi-NIC topology, `Meta` TUN `IP_UNICAST_IF = 31` bypass, cross-subnet discovery, and proxy isolation.
-- **[`docs/SUPER_SCREEN_EVALUATION.md`](docs/SUPER_SCREEN_EVALUATION.md)** — Live empirical R5 host load/VRAM/NVENC measurements and Go/Defer gates.
-- **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** — Complete OSS licenses (`Gyan.FFmpeg 9.1` GPL-3.0 out-of-process, `node-forge` BSD-3-Clause, all Node.js & Python dependencies).
+CampusStream 默认运行在多人共用的开放校园局域网环境中，围绕「最小暴露 + 透明可控」设计了 4 层防护：
+
+1. **TLS 指纹锁定 + 可选 365 天私有网段限制 CA**
+   - Windows 与 Android 原生客户端直接校验主机证书 **SHA-256 指纹（Pinned TLS）**，**完全不需要在系统安装 Root CA**。
+   - 仅浏览器 PWA（`/mobile/`）需要下载 `/ca.crt`。`v1.7.0` 生成的本地 Root CA 有效期缩短为 **365 天**，并强制写入 RFC 5280 `nameConstraints`（仅允许 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8` 以及 `localhost` / `.local`），无法被用于签发任何公网域名证书。
+   - 老版本升级用户若检测到缺少 `nameConstraints` 的旧 CA，桌面端会提示一键轮换升级。
+2. **未鉴权状态脱敏与防暴力破解**
+   - 未经认证的远端请求访问 `GET /api/status` 仅返回服务端口与 TLS 指纹，绝不泄露主机名、显示器、网卡列表、在线设备或 PIN。
+   - 拦截 `123456` / `000000` / `520520` 等弱 PIN；单 IP 连续输错触发指数退避锁定（`30s -> 60s -> 120s -> 300s`），1 分钟内跨 IP 累计 15 次失败触发全局锁定 2 分钟。
+3. **Clash / Mihomo TUN 旁路与作用域防火墙**
+   - `IP_UNICAST_IF = 31` 与代理环境变量清洗确保流量绝不误入 `198.18.0.0/15`（`Meta` TUN）或本地代理端口。
+   - 安装包及桌面端 **「一键修复校园网防火墙」** 写入的入站规则严格限定 `remoteip` 为 `LocalSubnet` 与 RFC 1918 私网段，绝不对公网开放 `Any` 来源。
+4. **被控可见性与脱敏审计日志**
+   - 远控连接建立后，被控端主屏顶部强制展示置顶控制指示条（`control_indicator`）及红色 **[一键断开]** 按钮。
+   - 所有登录、失败、锁定与踢出事件均脱敏写入 `%LOCALAPPDATA%\CampusStream\audit.log`（绝不写入明文 PIN 或 Token）。
 
 ---
 
-## Troubleshooting
+## 常见问题（FAQ）
 
-- **Windows Defender Firewall blocks campus peer connections**: Campus networks often default to the `Public` firewall profile. Allow Node.js (`node.exe`) and Python (`.venv\Scripts\python.exe`) on TCP `48443` and UDP `48444`, or inspect `GET /api/status -> network.firewall`.
-- **`WebCodecs` unavailable / `isSecureContext` is false on Mobile**: Ensure you opened `https://` (not `http://`), downloaded `/ca.crt`, and enabled **full Root CA trust** in OS certificate settings.
-- **`SECURE_DESKTOP_ACTIVE` or `UIPI_ELEVATION_REQUIRED` when UAC prompt opens**: Standard non-elevated host agents cannot capture UAC Secure Desktop or inject input into elevated windows. Dismiss the UAC prompt or click **「以管理员权限重启」** in the Windows desktop Host panel when elevated control is needed.
-- **Cross-subnet traffic fails when `Meta` TUN is running**: Ensure you launch via `scripts/start-host.*` / `scripts/start-client.*` (or pass `--nic <ifIndex>`), which pins sockets via `IP_UNICAST_IF = 31` and bypasses `WinINet` proxy env vars (`127.0.0.1:7897`).
-- **`ddagrab` capture issues on hybrid laptops**: Ensure `host_daemon.js` targets the primary dGPU display (`dxgiAdapterIdx: 0`, `ddagrabOutputIdx: 0`) and `vendor/ffmpeg/bin/ffmpeg.exe` passes `host-agent/ffmpeg_setup.py --check`.
+### Q：用 Windows 客户端或 Android APK 时需要安装 `/ca.crt` 根证书吗？
+不需要。原生客户端采用证书 SHA-256 指纹锁定（Pinned TLS），扫码或首次确认指纹即可直连；只有使用手机/平板浏览器访问 `/mobile/` PWA 时才需要安装 `/ca.crt`。
+
+### Q：Windows 安装版和便携版有什么区别？
+安装版提供向导式安装、桌面/开始菜单快捷方式，并在安装时自动配置好 RFC 1918 私网作用域防火墙规则；便携版解压即用，若首次被 Windows 防火墙拦截，在桌面端点击 **「一键修复校园网防火墙」** 即可一键补齐规则。
+
+### Q：同一校园网连不上或提示超时怎么办？
+请先在被控 Windows 端点击 **「一键修复校园网防火墙」**，并确认双方都在校园内网（关闭手机流量）；若同接一个宿舍路由器且无法互通，请在路由器设置中关闭 **AP 隔离（客户端隔离）**。
+
+### Q：电脑开了 Clash / Mihomo TUN 或校园 VPN 会导致流量绕公网吗？
+不会。CampusStream 会离线识别并剔除 `198.18.0.0/15`（`Meta` TUN）与 `Sangfor aTrust` 等虚拟网卡，通过 `IP_UNICAST_IF = 31` 锁定物理网卡直连。
+
+### Q：遇到 Windows UAC 弹窗或管理员窗口点不动怎么办？
+由于 Windows UIPI 安全隔离，普通权限进程无法向 UAC 安全桌面或管理员窗口注入鼠标键盘。仅在需要远程操作高权限软件时，点击「共享本机」中的 **「以管理员权限重启」** 即可。
+
+### Q：为什么软件打开后默认没有自动开始共享？
+为防止全新安装后在公共校园网未经确认就暴露端口，`v1.7.0` 全新安装默认关闭 `autoStartHost`。你只需在首次手动开启共享后，按提示选择是否启用「以后启动自动共享」。
+
+### Q：休眠唤醒或开机黑屏息屏后还能连上吗？
+可以。被控端内置 `DISPLAY_WAKING` 自动唤醒与断流退避重启机制，桌面启动器也会在开机等待网卡分配 IP 期间自动重试；远控端在唤醒期间会显示短暂状态条并在首帧恢复后自动消失。
+
+---
+
+## 仓库目录速览
+
+| 目录 | 说明 |
+|---|---|
+| `apps/windows-desktop/` | Windows Electron 一体桌面端（托盘、防火墙修复、置顶控制浮条与 NSIS 打包） |
+| `apps/android-client/` | Android 原生 Kotlin 客户端（`MediaCodec`、输入法同步、自定义快捷键） |
+| `host-agent/` & `transport/` | Python 采集编码引擎与 Node.js TLS/WSS/UDP 服务端（`CRCF` FEC + 鉴权防爆破） |
+| `network/` | 离线校园物理网卡识别、`IP_UNICAST_IF = 31` 路由钉选与 365 天受限 Root CA |
+
+---
+
+## 开发者与源码构建
+
+如需从源码运行调试、执行全量测试或自行编译打包，请参阅 **[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（在 Windows PowerShell 中运行 Node 脚本请使用 `npm.cmd`）。
+
+延伸技术文档：
+- [`docs/CAMPUS_NETWORK.md`](docs/CAMPUS_NETWORK.md) — 校园多网卡隔离与 `IP_UNICAST_IF = 31` 路由实测
+- [`docs/OSS_EVALUATION.md`](docs/OSS_EVALUATION.md) — 开源远程桌面方案评估与洁净自研架构说明
+- [`docs/SUPER_SCREEN_EVALUATION.md`](docs/SUPER_SCREEN_EVALUATION.md) — 多显示器拓扑与虚拟屏准入评估
+
+---
+
+## 开源许可与第三方声明
+
+- 本仓库第一方源码采用 **[MIT License](LICENSE)**（Copyright 2026 Autumn620 & CampusStream Contributors）。
+- Windows 发行包内随附的外部命令行二进制 **FFmpeg**（`Gyan.FFmpeg 9.1-essentials_build`）采用 **GNU GPL v3**（[`vendor/ffmpeg/LICENSE`](vendor/ffmpeg/LICENSE)），仅以独立外部子进程通过管道调用，不与主体代码静态或动态链接。
+- 全部 Node.js、Electron、Python、PyInstaller（GPL-2.0 with Bootloader Exception）及 Android 开源依赖声明见 **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)**。

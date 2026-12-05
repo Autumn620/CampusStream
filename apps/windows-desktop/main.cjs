@@ -5,7 +5,9 @@ const {
   ipcMain,
   Menu,
   nativeImage,
+  powerMonitor,
   powerSaveBlocker,
+  screen,
   Tray,
 } = require('electron');
 const { execFile } = require('node:child_process');
@@ -90,19 +92,21 @@ let coreCache = null;
 async function loadCore() {
   if (coreCache) return coreCache;
   const importCore = (rel) => import(pathToFileURL(path.join(paths.coreRoot, rel)).href);
-  const [network, daemonMod, winClientMod, qrcodeMod] = await Promise.all([
+  const [network, daemonMod, authMod, winClientMod, qrcodeMod] = await Promise.all([
     importCore('network/index.js'),
     importCore('transport/host_daemon.js'),
+    importCore('transport/auth.js'),
     importCore('client-win/win_client.js'),
     importCore('node_modules/qrcode/lib/index.js'),
   ]);
   const QRCode = qrcodeMod.default || qrcodeMod;
-  coreCache = { network, daemonMod, winClientMod, QRCode };
+  coreCache = { network, daemonMod, authMod, winClientMod, QRCode };
   return coreCache;
 }
 
 let launcherWindow = null;
 let viewerWindow = null;
+let controlIndicatorWindow = null;
 let hostDaemon = null;
 let hostQrDataUrl = '';
 let hostStateSnapshot = {
@@ -113,6 +117,9 @@ let hostStateSnapshot = {
   qrDataUrl: '',
   error: null,
 };
+let activeClientsSnapshot = { activeClients: 0, clients: [] };
+let pendingAutoStartPrompt = false;
+let lastFirewallDiag = null;
 let activeWinClient = null;
 let activeClientMeta = null;
 let isQuitting = false;
@@ -123,6 +130,89 @@ let powerSaveBlockerId = null;
 let cachedAdminElevated = null;
 let hostConfig = null;
 const hostLogs = [];
+
+const HOST_BOOT_RETRY_DELAYS_MS = Object.freeze([
+  3000, 5000, 8000, 12000, 15000, 15000, 15000, 15000, 15000, 15000,
+]);
+let hostRetryTimer = null;
+let hostRetryAttempt = 0;
+let hostRetryCanceled = false;
+let hostOpSeq = 0;
+
+function clearHostRetryTimer({ resetAttempt = true, cancel = false } = {}) {
+  if (hostRetryTimer) {
+    clearTimeout(hostRetryTimer);
+    hostRetryTimer = null;
+  }
+  if (resetAttempt) {
+    hostRetryAttempt = 0;
+  }
+  if (cancel) {
+    hostRetryCanceled = true;
+  }
+}
+
+function scheduleHostRetry(err) {
+  if (isSmokeTest || isQuitting || hostRetryCanceled) return;
+  const cfg = getHostConfigSnapshot();
+  if (!cfg.autoStartHost || hostStateSnapshot.running || hostStateSnapshot.starting) return;
+
+  if (hostRetryTimer) {
+    clearTimeout(hostRetryTimer);
+    hostRetryTimer = null;
+  }
+  if (hostRetryAttempt >= HOST_BOOT_RETRY_DELAYS_MS.length) {
+    pushHostLog(
+      'warn',
+      `自动开启本机共享已重试 ${HOST_BOOT_RETRY_DELAYS_MS.length} 次仍未就绪，请检查物理校园网卡连接后手动开启。`
+    );
+    return;
+  }
+
+  const delayMs = HOST_BOOT_RETRY_DELAYS_MS[hostRetryAttempt];
+  const attemptNum = hostRetryAttempt + 1;
+  hostRetryAttempt += 1;
+  pushHostLog(
+    'warn',
+    `将在 ${(delayMs / 1000).toFixed(0)} 秒后进行第 ${attemptNum}/${HOST_BOOT_RETRY_DELAYS_MS.length} 次后台重试 (${err?.message || String(err)})`
+  );
+  hostRetryTimer = setTimeout(() => {
+    hostRetryTimer = null;
+    if (isSmokeTest || isQuitting || hostRetryCanceled) return;
+    const latestCfg = getHostConfigSnapshot();
+    if (!latestCfg.autoStartHost || hostStateSnapshot.running || hostStateSnapshot.starting) {
+      return;
+    }
+    attemptAutoStartHost(`retry-${attemptNum}`);
+  }, delayMs);
+}
+
+async function attemptAutoStartHost(trigger = 'auto') {
+  if (isSmokeTest || isQuitting || hostRetryCanceled) return;
+  const cfg = getHostConfigSnapshot();
+  if (!cfg.autoStartHost || hostStateSnapshot.running || hostStateSnapshot.starting) {
+    return;
+  }
+  try {
+    await startHostDaemonInternal({ ...cfg.hostOptions }, { saveOptions: false });
+  } catch (err) {
+    if (isSmokeTest || isQuitting || hostRetryCanceled) return;
+    if (!getHostConfigSnapshot().autoStartHost) return;
+    pushHostLog('error', `自动开启本机共享失败 (${trigger}): ${err?.message || String(err)}`);
+    scheduleHostRetry(err);
+  }
+}
+
+function handlePowerWakeEvent(eventName) {
+  if (isSmokeTest || isQuitting) return;
+  const cfg = getHostConfigSnapshot();
+  if (!cfg.autoStartHost) return;
+  if (hostStateSnapshot.running || hostStateSnapshot.starting) return;
+  pushHostLog('info', `检测到系统唤醒/屏幕解锁 (${eventName})，正在自动检查并启动本机共享...`);
+  hostRetryCanceled = false;
+  clearHostRetryTimer({ resetAttempt: true, cancel: false });
+  attemptAutoStartHost(eventName);
+}
 
 function execFileAsync(cmd, args, opts = {}) {
   return new Promise((resolve) => {
@@ -143,12 +233,66 @@ function execFileAsync(cmd, args, opts = {}) {
   });
 }
 
+const FALLBACK_COMMON_WEAK_PINS = new Set([
+  '112233',
+  '121212',
+  '123123',
+  '666888',
+  '888888',
+  '520131',
+  '520520',
+  '131420',
+  '131452',
+  '123321',
+  '258025',
+  '147258',
+  '000111',
+]);
+
+function isPinWeak(pin) {
+  const s = String(pin ?? '').trim();
+  if (coreCache?.authMod?.isWeakPin) {
+    return Boolean(coreCache.authMod.isWeakPin(s));
+  }
+  if (s.length < 6) return true;
+  if (/^(\d)\1+$/.test(s)) return true;
+  let asc = true;
+  let desc = true;
+  for (let i = 1; i < s.length; i += 1) {
+    const diff = s.charCodeAt(i) - s.charCodeAt(i - 1);
+    if (diff !== 1) asc = false;
+    if (diff !== -1) desc = false;
+  }
+  if (asc || desc) return true;
+  return FALLBACK_COMMON_WEAK_PINS.has(s);
+}
+
 function generateRandomPin() {
-  return String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+  if (coreCache?.authMod?.generateStrongPin) {
+    return coreCache.authMod.generateStrongPin(6);
+  }
+  for (let attempt = 0; attempt < 256; attempt += 1) {
+    const candidate = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    if (!isPinWeak(candidate)) {
+      return candidate;
+    }
+  }
+  return '482917';
 }
 
 function isValidPin(pin) {
-  return typeof pin === 'string' && /^\d{6}$/.test(pin);
+  return typeof pin === 'string' && /^\d{6,12}$/.test(pin);
+}
+
+function assertCustomPinValid(pin) {
+  const cleanPin = String(pin ?? '').trim();
+  if (!isValidPin(cleanPin)) {
+    throw new Error('固定连接码 PIN 必须为至少 6 位纯数字（6–12 位）');
+  }
+  if (isPinWeak(cleanPin)) {
+    throw new Error('固定连接码过于简单（禁止全同数字、顺倒序连号或常见弱密码），请换用更复杂的组合');
+  }
+  return cleanPin;
 }
 
 function normalizeHostOptions(raw = {}) {
@@ -181,10 +325,164 @@ function hostConfigFilePath() {
   return path.join(app.getPath('userData'), 'host-config.json');
 }
 
+function hostCertsDirPath() {
+  return path.join(app.getPath('userData'), 'host-certs');
+}
+
+function auditLogFilePath() {
+  return path.join(app.getPath('userData'), 'audit.log');
+}
+
+const AUDIT_MAX_BYTES = 512 * 1024;
+const AUDIT_ROTATE_KEEP_LINES = 500;
+const AUDIT_SENSITIVE_KEY_RE = /(pin|token|secret|password|priv|keypem|uri)/i;
+
+function sanitizeAuditEvent(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const savedPin = hostConfig?.permanentPin && hostConfig.permanentPin !== '000000'
+    ? String(hostConfig.permanentPin)
+    : null;
+  const redactText = (val) => {
+    let text = String(val);
+    if (savedPin && text.includes(savedPin)) {
+      text = text.split(savedPin).join('[REDACTED]');
+    }
+    return text;
+  };
+
+  const out = {
+    ts: typeof src.ts === 'string' && src.ts ? src.ts : new Date().toISOString(),
+    event: String(src.event || src.type || 'unknown'),
+  };
+
+  const safeFields = [
+    'remoteIp',
+    'clientType',
+    'clientName',
+    'clientId',
+    'scope',
+    'reason',
+    'mediaTransport',
+    'oldSha256',
+    'newSha256',
+    'disconnectedCount',
+    'retryAfterMs',
+    'remainingAttempts',
+  ];
+  for (const field of safeFields) {
+    if (src[field] !== undefined && src[field] !== null && src[field] !== '') {
+      out[field] =
+        typeof src[field] === 'number' || typeof src[field] === 'boolean'
+          ? src[field]
+          : redactText(src[field]);
+    }
+  }
+  for (const [k, v] of Object.entries(src)) {
+    if (k === 'ts' || k === 'event' || k === 'type' || safeFields.includes(k)) continue;
+    if (AUDIT_SENSITIVE_KEY_RE.test(k)) continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[k] = typeof v === 'string' ? redactText(v) : v;
+    }
+  }
+  return out;
+}
+
+function appendAuditEvent(rawEvent) {
+  if (isSmokeTest) return;
+  try {
+    const file = auditLogFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const clean = sanitizeAuditEvent(rawEvent);
+    fs.appendFileSync(file, `${JSON.stringify(clean)}\n`, 'utf8');
+    const stat = fs.statSync(file);
+    if (stat.size > AUDIT_MAX_BYTES) {
+      const lines = fs
+        .readFileSync(file, 'utf8')
+        .split(/\r?\n/)
+        .filter((line) => line.trim().length > 0);
+      const kept = lines.slice(-AUDIT_ROTATE_KEEP_LINES);
+      const tmpFile = `${file}.tmp`;
+      fs.writeFileSync(tmpFile, kept.length > 0 ? `${kept.join('\n')}\n` : '', 'utf8');
+      fs.renameSync(tmpFile, file);
+    }
+  } catch {
+    // audit log failures must never interrupt host operations
+  }
+}
+
+function getHostCaStatus() {
+  if (isSmokeTest) {
+    return {
+      exists: false,
+      hasPrivateNameConstraints: null,
+      daysRemaining: null,
+      notAfter: null,
+      sha256: null,
+    };
+  }
+  const caCertPath = path.join(hostCertsDirPath(), 'ca-cert.pem');
+  if (!fs.existsSync(caCertPath)) {
+    return {
+      exists: false,
+      hasPrivateNameConstraints: null,
+      daysRemaining: null,
+      notAfter: null,
+      sha256: null,
+    };
+  }
+  try {
+    const caPem = fs.readFileSync(caCertPath, 'utf8');
+    if (coreCache?.network?.getCaSummary) {
+      const summary = coreCache.network.getCaSummary(caPem);
+      return {
+        exists: true,
+        sha256: summary.sha256 || null,
+        notBefore: summary.notBefore || null,
+        notAfter: summary.notAfter || null,
+        daysRemaining: summary.daysRemaining ?? null,
+        hasPrivateNameConstraints:
+          summary.hasPrivateNameConstraints !== undefined
+            ? Boolean(summary.hasPrivateNameConstraints)
+            : Boolean(coreCache.network.hasPrivateNameConstraints?.(caPem)),
+      };
+    }
+    if (coreCache?.network?.hasPrivateNameConstraints) {
+      return {
+        exists: true,
+        sha256: coreCache.network.getCertSha256?.(caPem)?.lower || null,
+        notBefore: null,
+        notAfter: null,
+        daysRemaining: null,
+        hasPrivateNameConstraints: Boolean(coreCache.network.hasPrivateNameConstraints(caPem)),
+      };
+    }
+    const x509 = new crypto.X509Certificate(caPem);
+    const notAfterDate = new Date(x509.validTo);
+    const daysRemaining = Math.ceil((notAfterDate.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+    return {
+      exists: true,
+      sha256: x509.fingerprint256.replace(/:/g, '').toLowerCase(),
+      notBefore: new Date(x509.validFrom).toISOString(),
+      notAfter: notAfterDate.toISOString(),
+      daysRemaining,
+      hasPrivateNameConstraints: null,
+    };
+  } catch {
+    return {
+      exists: true,
+      hasPrivateNameConstraints: false,
+      daysRemaining: null,
+      notAfter: null,
+      sha256: null,
+    };
+  }
+}
+
 function createIsolatedSmokeConfig() {
   return {
     permanentPin: '000000',
     autoStartHost: false,
+    autoStartPrompted: true,
     minimizeToTray: false,
     launchAtLogin: false,
     elevatedAutostart: false,
@@ -199,10 +497,11 @@ function loadHostConfig() {
   }
 
   const file = hostConfigFilePath();
+  const fileExisted = fs.existsSync(file);
   let parsed = null;
   let needsWrite = false;
   try {
-    if (fs.existsSync(file)) {
+    if (fileExisted) {
       parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     } else {
       needsWrite = true;
@@ -219,9 +518,16 @@ function loadHostConfig() {
     needsWrite = true;
   }
 
+  // Fresh install (host-config.json missing): default autoStartHost = false.
+  // Existing config on disk: preserve saved autoStartHost untouched.
+  const defaultAutoStart = fileExisted && parsed !== null ? true : false;
+  const resolvedAutoStart =
+    obj.autoStartHost !== undefined ? Boolean(obj.autoStartHost) : defaultAutoStart;
+
   hostConfig = {
     permanentPin: pin,
-    autoStartHost: obj.autoStartHost !== undefined ? Boolean(obj.autoStartHost) : true,
+    autoStartHost: resolvedAutoStart,
+    autoStartPrompted: Boolean(obj.autoStartPrompted),
     minimizeToTray: obj.minimizeToTray !== undefined ? Boolean(obj.minimizeToTray) : true,
     launchAtLogin: Boolean(obj.launchAtLogin),
     elevatedAutostart: Boolean(obj.elevatedAutostart),
@@ -246,6 +552,7 @@ function getHostConfigSnapshot() {
   return {
     ...hostConfig,
     hostOptions: { ...hostConfig.hostOptions },
+    caStatus: getHostCaStatus(),
   };
 }
 
@@ -260,14 +567,23 @@ function emitHostConfig() {
 function updateHostConfig(partial = {}) {
   if (!hostConfig) loadHostConfig();
   if (partial.permanentPin !== undefined) {
-    const cleanPin = String(partial.permanentPin).trim();
-    if (!isValidPin(cleanPin)) {
-      throw new Error('固定连接码 PIN 必须为 6 位纯数字');
-    }
-    hostConfig.permanentPin = cleanPin;
+    hostConfig.permanentPin = assertCustomPinValid(partial.permanentPin);
   }
   if (partial.autoStartHost !== undefined) {
     hostConfig.autoStartHost = Boolean(partial.autoStartHost);
+    if (hostConfig.autoStartHost) {
+      hostConfig.autoStartPrompted = true;
+      pendingAutoStartPrompt = false;
+      hostRetryCanceled = false;
+    } else {
+      clearHostRetryTimer({ resetAttempt: true, cancel: true });
+    }
+  }
+  if (partial.autoStartPrompted !== undefined) {
+    hostConfig.autoStartPrompted = Boolean(partial.autoStartPrompted);
+    if (hostConfig.autoStartPrompted) {
+      pendingAutoStartPrompt = false;
+    }
   }
   if (partial.minimizeToTray !== undefined) {
     hostConfig.minimizeToTray = Boolean(partial.minimizeToTray);
@@ -302,12 +618,28 @@ function pushHostLog(level, message) {
   }
 }
 
+function getFullHostStatePayload() {
+  const activeClients = Number(
+    activeClientsSnapshot.activeClients ?? hostStateSnapshot.status?.transport?.activeClients ?? 0
+  );
+  const clients = Array.isArray(activeClientsSnapshot.clients)
+    ? activeClientsSnapshot.clients
+    : [];
+  const firewall = lastFirewallDiag || hostStateSnapshot.status?.network?.firewall || null;
+  return {
+    ...hostStateSnapshot,
+    activeClients,
+    clients,
+    shouldPromptAutoStart: pendingAutoStartPrompt,
+    caStatus: getHostCaStatus(),
+    firewall,
+    logs: [...hostLogs],
+  };
+}
+
 function emitHostState() {
   if (launcherWindow && !launcherWindow.isDestroyed()) {
-    launcherWindow.webContents.send('host:stateChanged', {
-      ...hostStateSnapshot,
-      logs: [...hostLogs],
-    });
+    launcherWindow.webContents.send('host:stateChanged', getFullHostStatePayload());
   }
   refreshTrayMenu();
 }
@@ -677,9 +1009,11 @@ function refreshTrayMenu() {
             pushHostLog('error', `托盘停止共享失败: ${err?.message || err}`);
           });
         } else {
+          hostRetryCanceled = false;
+          clearHostRetryTimer({ resetAttempt: true, cancel: false });
           startHostDaemonInternal(
             { ...getHostConfigSnapshot().hostOptions },
-            { saveOptions: false }
+            { saveOptions: false, manualStart: true }
           ).catch((err) => {
             pushHostLog('error', `托盘开启共享失败: ${err?.message || err}`);
           });
@@ -789,8 +1123,147 @@ function upsertDevice(device) {
   return record;
 }
 
-async function stopHostDaemonInternal() {
+function formatIndicatorPayload(snap = activeClientsSnapshot) {
+  const count = Number(snap?.activeClients || 0);
+  const clients = Array.isArray(snap?.clients) ? snap.clients : [];
+  const first = clients[0];
+  const label = first?.clientName || first?.remoteIp || '远程设备';
+  return { activeClients: count, clients, label };
+}
+
+function getIndicatorPosition() {
+  const primary = screen.getPrimaryDisplay();
+  const area = primary?.workArea || primary?.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+  const x = Math.round(area.x + (area.width - 340) / 2);
+  const y = Math.round(area.y + 6);
+  return { x, y };
+}
+
+function ensureControlIndicatorWindow() {
+  if (isSmokeTest || isQuitting) return null;
+  if (controlIndicatorWindow && !controlIndicatorWindow.isDestroyed()) {
+    return controlIndicatorWindow;
+  }
+  const { x, y } = getIndicatorPosition();
+  const win = new BrowserWindow({
+    width: 340,
+    height: 42,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    focusable: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    movable: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  win.setAlwaysOnTop(true, 'screen-saver');
+  try {
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {
+    // ignore if unsupported
+  }
+  win.loadFile(path.join(__dirname, 'renderer', 'control_indicator.html'));
+
+  win.webContents.once('did-finish-load', () => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('indicator:update', formatIndicatorPayload());
+    if (
+      !isSmokeTest &&
+      !isQuitting &&
+      hostStateSnapshot.running &&
+      activeClientsSnapshot.activeClients > 0
+    ) {
+      const pos = getIndicatorPosition();
+      win.setPosition(pos.x, pos.y);
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.showInactive();
+    }
+  });
+
+  win.on('closed', () => {
+    if (controlIndicatorWindow === win) {
+      controlIndicatorWindow = null;
+    }
+  });
+  controlIndicatorWindow = win;
+  return win;
+}
+
+function destroyControlIndicatorWindow() {
+  if (controlIndicatorWindow && !controlIndicatorWindow.isDestroyed()) {
+    try {
+      controlIndicatorWindow.hide();
+      controlIndicatorWindow.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  controlIndicatorWindow = null;
+}
+
+function syncControlIndicatorWindow() {
+  if (isSmokeTest) return;
+  const shouldShow = Boolean(
+    !isQuitting && hostStateSnapshot.running && activeClientsSnapshot.activeClients > 0
+  );
+  if (!shouldShow) {
+    if (controlIndicatorWindow && !controlIndicatorWindow.isDestroyed()) {
+      try {
+        controlIndicatorWindow.hide();
+      } catch {
+        // ignore
+      }
+    }
+    return;
+  }
+  const win = ensureControlIndicatorWindow();
+  if (!win || win.isDestroyed()) return;
+  const payload = formatIndicatorPayload();
+  if (!win.webContents.isLoading()) {
+    win.webContents.send('indicator:update', payload);
+    const pos = getIndicatorPosition();
+    win.setPosition(pos.x, pos.y);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (!win.isVisible()) {
+      win.showInactive();
+    }
+  }
+}
+
+function updateActiveClientsSnapshot(payload) {
+  const clients = Array.isArray(payload?.clients) ? payload.clients : [];
+  const activeClients = Number(
+    payload?.activeClients !== undefined ? payload.activeClients : clients.length
+  );
+  activeClientsSnapshot = {
+    activeClients: Number.isFinite(activeClients) ? activeClients : 0,
+    clients,
+  };
+  syncControlIndicatorWindow();
+}
+
+async function stopHostDaemonInternal({ preserveRetryState = false } = {}) {
+  if (!preserveRetryState) {
+    hostOpSeq += 1;
+    clearHostRetryTimer({ resetAttempt: true, cancel: true });
+  }
   stopPowerSaveBlockerForHost();
+  pendingAutoStartPrompt = false;
+  activeClientsSnapshot = { activeClients: 0, clients: [] };
+  destroyControlIndicatorWindow();
   if (!hostDaemon) {
     hostStateSnapshot = {
       running: false,
@@ -824,8 +1297,12 @@ async function stopHostDaemonInternal() {
   return { ok: true };
 }
 
-async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) {
-  await stopHostDaemonInternal();
+async function startHostDaemonInternal(
+  opts = {},
+  { saveOptions = false, manualStart = false } = {}
+) {
+  const myOpSeq = ++hostOpSeq;
+  await stopHostDaemonInternal({ preserveRetryState: true });
   const { daemonMod, QRCode } = await loadCore();
 
   if (!isSmokeTest && saveOptions) {
@@ -846,7 +1323,7 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
 
   const certDir = isSmokeTest
     ? (effectiveOpts.certDir || fs.mkdtempSync(path.join(os.tmpdir(), 'campus-smoke-certs-')))
-    : path.join(app.getPath('userData'), 'host-certs');
+    : hostCertsDirPath();
   fs.mkdirSync(certDir, { recursive: true });
 
   const resolvedPresetId = effectiveOpts.presetId === 'native' ? 'ultra' : (effectiveOpts.presetId || 'balanced');
@@ -859,6 +1336,25 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
   const resolvedGop = Number.isFinite(Number(effectiveOpts.gopSeconds)) ? Number(effectiveOpts.gopSeconds) : undefined;
   const resolvedFec = Number.isFinite(Number(effectiveOpts.fecPercent)) ? Number(effectiveOpts.fecPercent) : undefined;
   const resolvedPin = isSmokeTest ? (effectiveOpts.pin || undefined) : cfg.permanentPin;
+
+  let daemonRef = null;
+  let lastClientsJson = '';
+  const handleClientsChanged = (payload) => {
+    if (isQuitting || myOpSeq !== hostOpSeq) return;
+    if (daemonRef && hostDaemon && daemonRef !== hostDaemon) return;
+    const clients = Array.isArray(payload?.clients) ? payload.clients : [];
+    const activeClients = Number(
+      payload?.activeClients !== undefined ? payload.activeClients : clients.length
+    );
+    const nextJson = JSON.stringify({ activeClients, clients });
+    if (nextJson === lastClientsJson) return;
+    lastClientsJson = nextJson;
+    if (hostDaemon && hostStateSnapshot.running) {
+      hostStateSnapshot.status = hostDaemon.getStatus();
+    }
+    updateActiveClientsSnapshot({ activeClients, clients });
+    emitHostState();
+  };
 
   const daemon = daemonMod.createHostDaemon({
     repoRoot: paths.hostRepoRoot,
@@ -883,10 +1379,16 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
     allowLoopback: Boolean(effectiveOpts.allowLoopback),
     certDir,
     enableMdns: effectiveOpts.enableMdns !== false,
+    onAuditEvent: appendAuditEvent,
+    onClientsChanged: handleClientsChanged,
     onAgentError: (err) => {
       pushHostLog('error', `被控采集进程提示: ${err?.message || String(err)}`);
     },
   });
+  daemonRef = daemon;
+  if (typeof daemon.on === 'function') {
+    daemon.on('clients_changed', handleClientsChanged);
+  }
 
   try {
     const streamDesc = [
@@ -902,8 +1404,14 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
     pushHostLog('info', `正在启动共享服务 (${streamDesc})...`);
     startPowerSaveBlockerForHost();
     const info = await daemon.start();
+    if (isQuitting || myOpSeq !== hostOpSeq) {
+      stopPowerSaveBlockerForHost();
+      await daemon.stop().catch(() => {});
+      return getFullHostStatePayload();
+    }
     const status = daemon.getStatus();
     hostDaemon = daemon;
+    lastFirewallDiag = status?.network?.firewall || lastFirewallDiag;
     hostQrDataUrl = info.uri
       ? await QRCode.toDataURL(info.uri, {
           width: 300,
@@ -911,6 +1419,14 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
           color: { dark: '#0f172a', light: '#ffffff' },
         })
       : '';
+
+    if (!isSmokeTest) {
+      hostRetryCanceled = false;
+      clearHostRetryTimer({ resetAttempt: true, cancel: false });
+      if (manualStart && !cfg.autoStartHost && !cfg.autoStartPrompted) {
+        pendingAutoStartPrompt = true;
+      }
+    }
 
     hostStateSnapshot = {
       running: true,
@@ -920,25 +1436,33 @@ async function startHostDaemonInternal(opts = {}, { saveOptions = false } = {}) 
       qrDataUrl: hostQrDataUrl,
       error: null,
     };
+    if (typeof daemon.getClients === 'function') {
+      updateActiveClientsSnapshot(daemon.getClients());
+    }
     const epSummary = (info.endpoints || []).map((e) => `${e.ip}:${e.httpsPort}`).join(', ');
     pushHostLog('info', `共享已就绪！监听地址: ${epSummary} | 连接码 PIN: ${info.pin}`);
+    emitHostConfig();
     emitHostState();
-    return { ...hostStateSnapshot, logs: [...hostLogs] };
+    return getFullHostStatePayload();
   } catch (err) {
-    stopPowerSaveBlockerForHost();
     await daemon.stop().catch(() => {});
-    hostDaemon = null;
-    hostQrDataUrl = '';
-    hostStateSnapshot = {
-      running: false,
-      starting: false,
-      info: null,
-      status: null,
-      qrDataUrl: '',
-      error: err?.message || String(err),
-    };
-    pushHostLog('error', `启动共享失败: ${err?.message || String(err)}`);
-    emitHostState();
+    if (myOpSeq === hostOpSeq) {
+      stopPowerSaveBlockerForHost();
+      hostDaemon = null;
+      hostQrDataUrl = '';
+      activeClientsSnapshot = { activeClients: 0, clients: [] };
+      destroyControlIndicatorWindow();
+      hostStateSnapshot = {
+        running: false,
+        starting: false,
+        info: null,
+        status: null,
+        qrDataUrl: '',
+        error: err?.message || String(err),
+      };
+      pushHostLog('error', `启动共享失败: ${err?.message || String(err)}`);
+      emitHostState();
+    }
     throw err;
   }
 }
@@ -947,10 +1471,8 @@ async function setPermanentPinInternal(newPin) {
   if (isSmokeTest) {
     throw new Error('Cannot modify persistent PIN during smoke test');
   }
-  const cleanPin = String(newPin ?? '').trim();
-  if (!isValidPin(cleanPin)) {
-    throw new Error('固定连接码 PIN 必须为 6 位纯数字');
-  }
+  await loadCore();
+  const cleanPin = assertCustomPinValid(newPin);
   const wasActive = Boolean(hostDaemon || hostStateSnapshot.running || hostStateSnapshot.starting);
   updateHostConfig({ permanentPin: cleanPin });
   pushHostLog('info', `已更新固定连接码 PIN 为: ${cleanPin}`);
@@ -961,17 +1483,202 @@ async function setPermanentPinInternal(newPin) {
     ok: true,
     permanentPin: cleanPin,
     restarted: wasActive,
-    hostState: { ...hostStateSnapshot, logs: [...hostLogs] },
+    hostState: getFullHostStatePayload(),
   };
 }
 
 async function regeneratePermanentPinInternal() {
+  await loadCore();
   const current = getHostConfigSnapshot().permanentPin;
   let nextPin = generateRandomPin();
-  if (nextPin === current) {
+  let guard = 0;
+  while (nextPin === current && guard < 16) {
     nextPin = generateRandomPin();
+    guard += 1;
   }
   return setPermanentPinInternal(nextPin);
+}
+
+async function rotateHostCaInternal() {
+  if (isSmokeTest) {
+    throw new Error('Cannot rotate persistent CA during smoke test');
+  }
+  const { network } = await loadCore();
+  const certDir = hostCertsDirPath();
+  const caCertPath = path.join(certDir, 'ca-cert.pem');
+  let oldSha256 = null;
+  try {
+    if (fs.existsSync(caCertPath)) {
+      const oldPem = fs.readFileSync(caCertPath, 'utf8');
+      oldSha256 = network.getCertSha256?.(oldPem)?.lower || null;
+    }
+  } catch {
+    oldSha256 = null;
+  }
+
+  const wasActive = Boolean(hostDaemon || hostStateSnapshot.running || hostStateSnapshot.starting);
+  if (wasActive) {
+    await stopHostDaemonInternal({ preserveRetryState: true });
+  }
+
+  fs.mkdirSync(certDir, { recursive: true });
+  if (typeof network.rotateCa === 'function') {
+    network.rotateCa([], certDir, {
+      includeLoopback: true,
+      dnsNames: ['localhost', 'campusstream.local'],
+    });
+  } else {
+    for (const fileName of [
+      'ca-key.pem',
+      'ca-cert.pem',
+      'campusstream-root-ca.crt',
+      'leaf-key.pem',
+      'leaf-cert.pem',
+      'metadata.json',
+    ]) {
+      fs.rmSync(path.join(certDir, fileName), { force: true });
+    }
+    network.ensureLanCerts([], certDir, {
+      includeLoopback: true,
+      dnsNames: ['localhost', 'campusstream.local'],
+    });
+  }
+
+  if (wasActive) {
+    await startHostDaemonInternal({ ...getHostConfigSnapshot().hostOptions }, { saveOptions: false });
+  }
+
+  const caStatus = getHostCaStatus();
+  appendAuditEvent({
+    ts: new Date().toISOString(),
+    event: 'ca_rotated',
+    remoteIp: '127.0.0.1',
+    clientType: 'host-ui',
+    clientName: os.hostname(),
+    oldSha256,
+    newSha256: caStatus.sha256,
+    reason: 'USER_UPGRADED_LEGACY_CA',
+  });
+  pushHostLog(
+    'info',
+    '已升级为 365 天私有网段限制 Root CA（RFC 5280 nameConstraints）。原生端无需手动安装 CA，浏览器 PWA 请重新下载信任新证书。'
+  );
+  emitHostConfig();
+  emitHostState();
+  return {
+    ok: true,
+    caStatus,
+    restarted: wasActive,
+    hostState: getFullHostStatePayload(),
+  };
+}
+
+async function disconnectAllHostClientsInternal() {
+  if (isSmokeTest) {
+    return { ok: false, error: 'Disabled in smoke test' };
+  }
+  if (!hostDaemon || !hostStateSnapshot.running) {
+    activeClientsSnapshot = { activeClients: 0, clients: [] };
+    destroyControlIndicatorWindow();
+    return { ok: true, disconnectedCount: 0 };
+  }
+  let res = { ok: true, disconnectedCount: 0 };
+  if (typeof hostDaemon.disconnectAllClients === 'function') {
+    res = (await hostDaemon.disconnectAllClients('KICKED_BY_HOST')) || { ok: true, disconnectedCount: 0 };
+  }
+  activeClientsSnapshot = { activeClients: 0, clients: [] };
+  hostStateSnapshot.status = hostDaemon.getStatus();
+  syncControlIndicatorWindow();
+  pushHostLog('warn', '主机端已一键断开所有远程控制连接。');
+  emitHostState();
+  return { ok: true, ...res };
+}
+
+async function checkFirewallInternal() {
+  const { network } = await loadCore();
+  const ports = [
+    hostStateSnapshot.info?.httpsPort || 48443,
+    hostStateSnapshot.info?.udpPort || 48444,
+  ];
+  const diag = network.diagnosePublicFirewall({ ports, exePaths: [process.execPath] });
+  lastFirewallDiag = diag;
+  return diag;
+}
+
+async function fixFirewallInternal() {
+  if (isSmokeTest) {
+    return { ok: false, error: 'Smoke test mode skips firewall modifications' };
+  }
+  if (process.platform !== 'win32') {
+    return { ok: false, error: '仅支持在 Windows 平台修复防火墙规则' };
+  }
+
+  const activeHttps = Number(hostStateSnapshot.info?.httpsPort || 0);
+  const activeUdp = Number(hostStateSnapshot.info?.udpPort || 0);
+  const tcpPorts = activeHttps > 0 && activeHttps !== 48443 ? `48443,${activeHttps}` : '48443';
+  const udpPorts = activeUdp > 0 && activeUdp !== 48444 ? `48444,${activeUdp}` : '48444';
+
+  const fwScript = [
+    "$ErrorActionPreference = 'Stop'",
+    "$remote = '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8'",
+    '& netsh advfirewall firewall delete rule name="CampusStream HTTPS (Private LAN)" 2>&1 | Out-Null',
+    '& netsh advfirewall firewall delete rule name="CampusStream Media UDP (Private LAN)" 2>&1 | Out-Null',
+    `& netsh advfirewall firewall add rule name="CampusStream HTTPS (Private LAN)" dir=in action=allow protocol=TCP localport=${tcpPorts} profile=private,public remoteip=$remote | Out-Null`,
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    `& netsh advfirewall firewall add rule name="CampusStream Media UDP (Private LAN)" dir=in action=allow protocol=UDP localport=${udpPorts} profile=private,public remoteip=$remote | Out-Null`,
+    'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
+    'exit 0',
+  ].join('\n');
+  const encodedScript = Buffer.from(fwScript, 'utf16le').toString('base64');
+
+  const isElevated = await detectAdminElevation();
+  let cmdRes;
+  if (isElevated) {
+    cmdRes = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedScript],
+      { timeout: 15000 }
+    );
+  } else {
+    const elevateLauncher = [
+      "$ErrorActionPreference = 'Stop'",
+      "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$env:CS_FW_ENC_CMD) -Verb RunAs -WindowStyle Hidden -Wait -PassThru",
+      'if ($null -eq $p) { exit 1 }',
+      'exit $p.ExitCode',
+    ].join('; ');
+    cmdRes = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', elevateLauncher],
+      {
+        timeout: 35000,
+        env: {
+          ...process.env,
+          CS_FW_ENC_CMD: encodedScript,
+        },
+      }
+    );
+  }
+
+  const firewall = await checkFirewallInternal().catch(() => null);
+  if (!cmdRes.ok) {
+    const errText = (cmdRes.stderr || cmdRes.stdout || '').trim();
+    const canceled = !isElevated && /canceled|cancelled|拒绝|取消/i.test(errText || 'canceled');
+    return {
+      ok: false,
+      canceled,
+      error: canceled
+        ? '未授予 UAC 管理员权限，已取消添加防火墙规则'
+        : (errText || `netsh 执行失败 (code=${cmdRes.code})`),
+      firewall,
+    };
+  }
+
+  if (hostDaemon && hostStateSnapshot.running) {
+    hostStateSnapshot.status = hostDaemon.getStatus();
+  }
+  pushHostLog('info', '已添加校园私网段防火墙放行规则（TCP 48443 / UDP 48444，仅允许 RFC1918 + 回环）。');
+  emitHostState();
+  return { ok: true, firewall, elevatedUsed: !isElevated };
 }
 
 async function disconnectClientInternal() {
@@ -1136,6 +1843,8 @@ function registerIpcHandlers() {
   ipcMain.handle('app:getElevationStatus', () => getElevationStatus());
   ipcMain.handle('app:restartAsAdmin', () => restartAsAdminInternal());
   ipcMain.handle('app:setAutostart', (_ev, opts) => setAutostartInternal(opts));
+  ipcMain.handle('app:checkFirewall', () => checkFirewallInternal());
+  ipcMain.handle('app:fixFirewall', () => fixFirewallInternal());
 
   ipcMain.handle('net:listNics', async (_ev, opts = {}) => {
     const { network } = await loadCore();
@@ -1158,17 +1867,31 @@ function registerIpcHandlers() {
   ipcMain.handle('host:getState', () => {
     if (hostDaemon && hostStateSnapshot.running) {
       hostStateSnapshot.status = hostDaemon.getStatus();
+      if (typeof hostDaemon.getClients === 'function') {
+        const latest = hostDaemon.getClients();
+        if (latest && typeof latest.activeClients === 'number') {
+          updateActiveClientsSnapshot(latest);
+        }
+      }
     }
-    return { ...hostStateSnapshot, logs: [...hostLogs] };
+    return getFullHostStatePayload();
   });
 
   ipcMain.handle('host:getConfig', () => getHostConfigSnapshot());
-  ipcMain.handle('host:updateConfig', (_ev, partial) => updateHostConfig(partial || {}));
+  const handleSaveHostConfig = async (_ev, partial) => {
+    await loadCore();
+    return updateHostConfig(partial || {});
+  };
+  ipcMain.handle('host:updateConfig', handleSaveHostConfig);
+  ipcMain.handle('host:saveConfig', handleSaveHostConfig);
   ipcMain.handle('host:setPin', (_ev, payload) => {
     const pinVal = payload && typeof payload === 'object' ? payload.pin : payload;
     return setPermanentPinInternal(pinVal);
   });
   ipcMain.handle('host:regeneratePin', () => regeneratePermanentPinInternal());
+  ipcMain.handle('host:rotateCa', () => rotateHostCaInternal());
+  ipcMain.handle('host:disconnectAll', () => disconnectAllHostClientsInternal());
+  ipcMain.handle('indicator:getState', () => formatIndicatorPayload());
 
   ipcMain.handle('host:setDisplayRefreshRate', async (_ev, { displayId, hz } = {}) => {
     if (isSmokeTest) {
@@ -1191,9 +1914,13 @@ function registerIpcHandlers() {
     return { ok: true, res, status: hostStateSnapshot.status };
   });
 
-  ipcMain.handle('host:start', async (_ev, opts) =>
-    startHostDaemonInternal(opts, { saveOptions: !isSmokeTest })
-  );
+  ipcMain.handle('host:start', async (_ev, opts) => {
+    if (!isSmokeTest) {
+      hostRetryCanceled = false;
+      clearHostRetryTimer({ resetAttempt: true, cancel: false });
+    }
+    return startHostDaemonInternal(opts, { saveOptions: !isSmokeTest, manualStart: !isSmokeTest });
+  });
   ipcMain.handle('host:stop', async () => stopHostDaemonInternal());
 
   ipcMain.handle('devices:list', () => readDevices());
@@ -1241,7 +1968,7 @@ function createLauncherWindow({ show = true } = {}) {
       !forceQuit &&
       !isSmokeTest &&
       cfg.minimizeToTray &&
-      (hostStateSnapshot.running || hostStateSnapshot.starting)
+      (hostStateSnapshot.running || hostStateSnapshot.starting || Boolean(hostRetryTimer))
     ) {
       event.preventDefault();
       win.hide();
@@ -1261,6 +1988,7 @@ function createLauncherWindow({ show = true } = {}) {
 
   win.on('closed', () => {
     if (launcherWindow === win) launcherWindow = null;
+    destroyControlIndicatorWindow();
   });
   launcherWindow = win;
   return win;
@@ -1296,14 +2024,38 @@ async function runSmokeTest() {
     };
 
     const launcher = createLauncherWindow({ show: true });
+    const launcherErrors = [];
+    launcher.webContents.on('console-message', (details) => {
+      if (details?.level === 'error') {
+        launcherErrors.push(details.message || 'console error');
+      }
+    });
+    launcher.webContents.on('render-process-gone', (_ev, details) => {
+      launcherErrors.push(`renderer-gone:${details?.reason || 'unknown'}`);
+    });
     await new Promise((resolve) => {
       launcher.webContents.once('did-finish-load', resolve);
     });
+    await new Promise((r) => setTimeout(r, 400));
     const uiCheck = await launcher.webContents.executeJavaScript(
-      `({ title: document.title, hasApi: typeof window.campusDesktop === 'object', tabs: document.querySelectorAll('[data-tab]').length })`
+      `({
+        title: document.title,
+        versionText: document.getElementById('app-version')?.textContent || '',
+        hasApi: typeof window.campusDesktop === 'object',
+        hasFixFwApi: typeof window.campusDesktop?.fixFirewall === 'function',
+        hasRotateCaApi: typeof window.campusDesktop?.rotateCa === 'function',
+        hasDisconnectAllApi: typeof window.campusDesktop?.disconnectAllClients === 'function',
+        tabs: document.querySelectorAll('[data-tab]').length
+      })`
     );
-    if (!uiCheck.hasApi || uiCheck.tabs < 2) {
+    if (!uiCheck.hasApi || !uiCheck.hasFixFwApi || !uiCheck.hasRotateCaApi || !uiCheck.hasDisconnectAllApi || uiCheck.tabs < 2) {
       throw new Error(`Launcher UI check failed: ${JSON.stringify(uiCheck)}`);
+    }
+    if (uiCheck.versionText !== `v${app.getVersion()}`) {
+      throw new Error(`Expected dynamic version v${app.getVersion()}, got '${uiCheck.versionText}'`);
+    }
+    if (launcherErrors.length > 0) {
+      throw new Error(`Launcher console/runtime errors: ${launcherErrors.join(' | ')}`);
     }
     report.steps.launcherUi = { ok: true, ...uiCheck };
 
@@ -1322,12 +2074,18 @@ async function runSmokeTest() {
     if (!hostState.running || !hostState.info?.uri || !hostState.qrDataUrl?.startsWith('data:image/png;base64,')) {
       throw new Error('Host daemon failed to produce pairing URI and QR code');
     }
+    const hostAgentLaunchMode =
+      hostState.status?.hostAgentLaunchMode ??
+      hostState.info?.hostAgentLaunchMode ??
+      null;
+    report.hostAgentLaunchMode = hostAgentLaunchMode;
     report.steps.hostStart = {
       ok: true,
       pin: hostState.info.pin,
       httpsPort: hostState.info.httpsPort,
       udpPort: hostState.info.udpPort,
       qrBytes: hostState.qrDataUrl.length,
+      hostAgentLaunchMode,
     };
 
     const connRes = await connectClientInternal(
@@ -1383,6 +2141,9 @@ async function runSmokeTest() {
 
     await disconnectClientInternal();
     await stopHostDaemonInternal();
+    if (controlIndicatorWindow !== null) {
+      throw new Error('controlIndicatorWindow must never be created during --smoke-test');
+    }
     if (launcher && !launcher.isDestroyed()) launcher.close();
     fs.rmSync(smokeCertDir, { recursive: true, force: true });
 
@@ -1409,6 +2170,7 @@ app.whenReady().then(async () => {
     return;
   }
 
+  await loadCore().catch(() => null);
   loadHostConfig();
   await detectAdminElevation().catch(() => false);
   ensureTrayCreated();
@@ -1418,10 +2180,12 @@ app.whenReady().then(async () => {
   }
 
   if (hostConfig.autoStartHost) {
-    startHostDaemonInternal({ ...hostConfig.hostOptions }, { saveOptions: false }).catch((err) => {
-      pushHostLog('error', `自动开启本机共享失败: ${err?.message || String(err)}`);
-    });
+    hostRetryCanceled = false;
+    attemptAutoStartHost('launch');
   }
+
+  powerMonitor.on('resume', () => handlePowerWakeEvent('resume'));
+  powerMonitor.on('unlock-screen', () => handlePowerWakeEvent('unlock-screen'));
 
   app.on('second-instance', () => {
     showLauncherWindow();
@@ -1432,7 +2196,10 @@ app.on('window-all-closed', () => {
   if (isSmokeTest) return;
   if (
     !forceQuit &&
-    (hostStateSnapshot.running || hostStateSnapshot.starting || (tray && isMinimizedLaunch))
+    (hostStateSnapshot.running ||
+      hostStateSnapshot.starting ||
+      Boolean(hostRetryTimer) ||
+      (tray && isMinimizedLaunch))
   ) {
     return;
   }
@@ -1443,7 +2210,9 @@ app.on('before-quit', (event) => {
   if (isQuitting || isSmokeTest) return;
   forceQuit = true;
   isQuitting = true;
+  clearHostRetryTimer({ resetAttempt: true, cancel: true });
   event.preventDefault();
+  destroyControlIndicatorWindow();
   if (tray && !tray.isDestroyed()) {
     try {
       tray.destroy();

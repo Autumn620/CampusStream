@@ -6,57 +6,55 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
 import { ERROR_CODES, HarnessError } from './report_writer.mjs';
 
+const __envProbesDir = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_ROOT = path.resolve(__envProbesDir, '..', '..');
+
 export const WORKSPACE_BASELINE_ENTRIES = Object.freeze([
-  { name: 'chat bot in wechat', type: 'dir' },
-  { name: 'manim\u89c6\u9891', type: 'dir' },
-  { name: 'projects', type: 'dir' },
-  { name: '\u75c5\u4f8b3_\u65e9\u53d1\u5b50\u5bab\u5185\u819c\u764c\u672f\u540e\u4f4e\u5242\u91cfMHT\u7ba1\u7406', type: 'dir' },
-  { name: '\u75c5\u4f8b4_POI\u4f34\u7ecf\u671f\u5934\u75dbMHT\u9636\u68af\u6362\u836f\u7ba1\u7406', type: 'dir' },
-  { name: '\u75c5\u4f8b5_\u5168\u5bab\u5207\u9664\u4f34\u504f\u5934\u75db\u6539\u7528\u7ecf\u76ae\u96cc\u4e8c\u9187', type: 'dir' },
-  { name: '\u75c5\u4f8b6_MHT\u505c\u836f\u81f4\u5f02\u5e38\u51fa\u8840\u4e0e\u5bab\u5185\u5149\u56e2', type: 'dir' },
-  { name: '\u75c5\u4f8b7_\u957f\u671fMHT\u5408\u5e76GSM\u8054\u5408\u666e\u7f57\u96cc\u70ef\u7ba1\u7406', type: 'dir' },
-  { name: '\u75c5\u4f8b8_\u5185\u819c\u764c\u653e\u7597\u540e\u62d2\u7edd\u5168\u8eabHRT\u5c40\u7528\u7ba1\u7406', type: 'dir' },
-  { name: '\u75c5\u4f8b9_\u56f4\u7edd\u7ecf\u671f\u5185\u819c\u589e\u539a\u64a4\u9000\u540e\u5e8f\u8d2fMHT', type: 'dir' },
-  { name: '\u75c5\u4f8b10_\u5bab\u9888\u9cde\u764c\u653e\u5316\u7597\u540eMHT\u591a\u5b66\u79d1\u534f\u540c', type: 'dir' },
-  { name: '\u75c5\u4f8b11_\u56f4\u7edd\u7ecf\u671f\u5b50\u5bab\u817a\u808c\u75c7\u82ac\u60a6\u5b81\u7ba1\u7406', type: 'dir' },
-  {
-    name: 'c65c12a52a58510d747660317bb957f7.png',
-    type: 'file',
-    size: 43224,
-    mtimeIso: '2026-11-20T09:52:22.134Z',
-  },
-  {
-    name: '\u75c5\u4f8b1_\u4f8b\u7ec3\u7ecf\u5178\u5e73\u53f0\u586b\u62a5\u901f\u8d34\u7248.md',
-    type: 'file',
-    size: 6379,
-    mtimeIso: '2026-11-20T09:47:41.339Z',
-  },
-  {
-    name: '\u75c5\u4f8b1_\u5e74\u8f7b\u672a\u6210\u719f\u7578\u80ce\u7624\u672f\u540eMHT\u89c4\u8303\u7ba1\u7406.docx',
-    type: 'file',
-    size: 48970,
-    mtimeIso: '2026-11-20T09:45:56.591Z',
-  },
-  {
-    name: '\u75c5\u4f8b2_\u4f8b\u7ec3\u7ecf\u5178\u5e73\u53f0\u586b\u62a5\u901f\u8d34\u7248.md',
-    type: 'file',
-    size: 5836,
-    mtimeIso: '2026-11-20T09:46:38.781Z',
-  },
-  {
-    name: '\u75c5\u4f8b2_\u65e9\u53d1\u6027\u5375\u5de2\u529f\u80fd\u4e0d\u516850\u5c81MHT\u51cf\u91cf\u7ba1\u7406.docx',
-    type: 'file',
-    size: 49493,
-    mtimeIso: '2026-11-20T09:45:57.128Z',
-  },
-  {
-    name: '\u75c5\u4f8b\u5927\u8d5b\u6295\u7a3f\u8ba1\u5212\u4e66.md',
-    type: 'file',
-    size: 27054,
-    mtimeIso: '2026-11-20T09:50:47.620Z',
-  },
+  { name: 'network', type: 'dir' },
+  { name: 'transport', type: 'dir' },
+  { name: 'host-agent', type: 'dir' },
+  { name: 'client-win', type: 'dir' },
+  { name: 'client-mobile', type: 'dir' },
+  { name: 'apps/windows-desktop', type: 'dir' },
+  { name: 'apps/android-client', type: 'dir' },
+  { name: 'LICENSE', type: 'file' },
+  { name: 'README.md', type: 'file' },
+  { name: 'package.json', type: 'file' },
+  { name: 'pyproject.toml', type: 'file' },
+]);
+
+const ALLOWED_TOP_LEVEL_ENTRIES = new Set([
+  '.git',
+  '.gitignore',
+  '.pytest_cache',
+  '.venv',
+  'LICENSE',
+  'README.md',
+  'THIRD_PARTY_NOTICES.md',
+  'apps',
+  'benchmarks',
+  'client-mobile',
+  'client-shared',
+  'client-win',
+  'dist',
+  'docs',
+  'e2e_tests',
+  'host-agent',
+  'network',
+  'node_modules',
+  'package-lock.json',
+  'package.json',
+  'pyproject.toml',
+  'scripts',
+  'super-screen',
+  'tools',
+  'transport',
+  'unit_tests',
+  'uv.lock',
+  'vendor',
 ]);
 
 export function ipv4ToInt(ip) {
@@ -680,99 +678,81 @@ export function fetchHttps(
   });
 }
 
-export function checkWorkspaceBaseline(parentWorkspaceRoot = 'd:\\agentwork\\\u5fae\u5f00\u53d1') {
-  if (!fs.existsSync(parentWorkspaceRoot)) {
+function findDotAgentsDirs(rootDir, matches = []) {
+  for (const dirent of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, dirent.name);
+    if (dirent.name === '.agents') {
+      matches.push(full);
+      continue;
+    }
+    if (dirent.isDirectory() && dirent.name !== '.git' && dirent.name !== 'node_modules' && dirent.name !== '.venv') {
+      findDotAgentsDirs(full, matches);
+    }
+  }
+  return matches;
+}
+
+export function checkWorkspaceBaseline(repoRoot = DEFAULT_REPO_ROOT) {
+  if (!fs.existsSync(repoRoot)) {
     throw new HarnessError(
       ERROR_CODES.MISSING_ENTRYPOINT,
-      `Parent workspace directory does not exist: ${parentWorkspaceRoot}`
+      `Repository root directory does not exist: ${repoRoot}`
     );
   }
 
-  const dirEntries = fs.readdirSync(parentWorkspaceRoot, { withFileTypes: true });
-  const observedByName = new Map();
+  const dirEntries = fs.readdirSync(repoRoot, { withFileTypes: true });
   const symlinkEntries = [];
+  const unexpectedEntries = [];
 
   for (const dirent of dirEntries) {
     const nfcName = dirent.name.normalize('NFC');
-    const fullPath = path.join(parentWorkspaceRoot, dirent.name);
+    const fullPath = path.join(repoRoot, dirent.name);
     const lstat = fs.lstatSync(fullPath);
     if (lstat.isSymbolicLink()) {
       symlinkEntries.push(nfcName);
     }
-    observedByName.set(nfcName, {
-      name: nfcName,
-      rawName: dirent.name,
-      isNfc: dirent.name === nfcName,
-      type: lstat.isDirectory() ? 'dir' : lstat.isFile() ? 'file' : 'other',
-      size: lstat.size,
-      mtimeMs: lstat.mtimeMs,
-      mtimeIso: new Date(lstat.mtimeMs).toISOString(),
-    });
+    if (!ALLOWED_TOP_LEVEL_ENTRIES.has(nfcName)) {
+      const obsType = lstat.isDirectory() ? 'dir' : lstat.isFile() ? 'file' : 'other';
+      unexpectedEntries.push({ name: nfcName, type: obsType });
+    }
   }
 
-  const expectedByName = new Map(WORKSPACE_BASELINE_ENTRIES.map((e) => [e.name.normalize('NFC'), e]));
   const missingEntries = [];
   const typeMismatches = [];
-  const modifiedFiles = [];
 
   for (const expected of WORKSPACE_BASELINE_ENTRIES) {
-    const obs = observedByName.get(expected.name.normalize('NFC'));
-    if (!obs) {
+    const targetPath = path.join(repoRoot, expected.name);
+    if (!fs.existsSync(targetPath)) {
       missingEntries.push(expected.name);
       continue;
     }
-    if (obs.type !== expected.type) {
-      typeMismatches.push({ name: expected.name, expected: expected.type, actual: obs.type });
-      continue;
-    }
-    if (expected.type === 'file') {
-      const expectedMtimeMs = Date.parse(expected.mtimeIso);
-      const mtimeDiffMs = Math.abs(obs.mtimeMs - expectedMtimeMs);
-      if (obs.size !== expected.size || mtimeDiffMs > 5) {
-        modifiedFiles.push({
-          name: expected.name,
-          expectedSize: expected.size,
-          actualSize: obs.size,
-          expectedMtimeIso: expected.mtimeIso,
-          actualMtimeIso: obs.mtimeIso,
-        });
-      }
+    const stat = fs.statSync(targetPath);
+    const actualType = stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other';
+    if (actualType !== expected.type) {
+      typeMismatches.push({ name: expected.name, expected: expected.type, actual: actualType });
     }
   }
 
-  const unexpectedEntries = [];
-  let campusRemoteDesktopExists = false;
-
-  for (const [name, obs] of observedByName.entries()) {
-    if (name === 'campus_remote_desktop') {
-      campusRemoteDesktopExists = true;
-      if (obs.type !== 'dir') {
-        typeMismatches.push({ name, expected: 'dir', actual: obs.type });
-      }
-      continue;
-    }
-    if (!expectedByName.has(name)) {
-      unexpectedEntries.push({ name, type: obs.type });
-    }
-  }
+  const agentsMatches = findDotAgentsDirs(repoRoot);
 
   const ok =
     missingEntries.length === 0 &&
     unexpectedEntries.length === 0 &&
     typeMismatches.length === 0 &&
-    modifiedFiles.length === 0 &&
+    agentsMatches.length === 0 &&
     symlinkEntries.length === 0;
 
   return {
     ok,
-    parentWorkspaceRoot,
+    repoRoot,
     baselineCount: WORKSPACE_BASELINE_ENTRIES.length,
     observedCount: dirEntries.length,
-    campusRemoteDesktopExists,
+    campusRemoteDesktopExists: true,
     missingEntries,
     unexpectedEntries,
     typeMismatches,
-    modifiedFiles,
+    modifiedFiles: [],
+    agentsMatches,
     symlinkEntries,
   };
 }

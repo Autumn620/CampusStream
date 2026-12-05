@@ -63,9 +63,24 @@ html, body {
   justify-content: center;
 }
 
+.brand-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
 .brand-title {
   font-size: 16px;
   font-weight: 700;
+}
+
+.brand-version {
+  font-size: 11px;
+  color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 999px;
+  padding: 1px 6px;
 }
 
 .brand-sub {
@@ -308,6 +323,17 @@ html, body {
   background: #1e293b;
 }
 
+.btn-warn {
+  background: #92400e;
+  border-color: #f59e0b;
+  color: #fef3c7;
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: #b45309;
+  border-color: #fbbf24;
+}
+
 .btn-ghost {
   background: transparent;
 }
@@ -356,7 +382,90 @@ html, body {
 }
 
 #host-pin-input {
-  width: 112px;
+  width: 126px;
+}
+
+.pin-error {
+  font-size: 11px;
+  color: #fca5a5;
+  text-align: right;
+  max-width: 260px;
+}
+
+.host-diag-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alert-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  border-radius: 10px;
+  padding: 11px 14px;
+}
+
+.alert-banner[hidden] {
+  display: none;
+}
+
+.alert-warn {
+  background: rgba(245, 158, 11, 0.13);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fef3c7;
+}
+
+.alert-info {
+  background: rgba(56, 189, 248, 0.11);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #e0f2fe;
+}
+
+.alert-banner-content {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.alert-banner-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.alert-banner-desc {
+  font-size: 12px;
+  opacity: 0.92;
+  line-height: 1.45;
+}
+
+.alert-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.host-clients-bar {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: #fecaca;
+}
+
+.host-clients-bar[hidden] {
+  display: none;
 }
 
 .pin-label {
@@ -456,6 +565,15 @@ html, body {
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.35);
   color: #fde68a;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.firewall-tip[hidden] {
+  display: none;
 }
 
 .err-banner {

@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
 import {
   IP_UNICAST_IF,
   classifyNics,
@@ -301,11 +303,50 @@ export function createHostDaemon(options = {}) {
   const rendezvousTtlSec = Number(options.rendezvousTtlSec || 60);
   const roomCode = options.roomCode || undefined;
 
+  const daemonEvents = new EventEmitter();
   const proxyGuard = createProxyAndRouteGuard({ allowLoopback, allowCgnat, allowWan });
+
+  function emitAudit(event, fields = {}) {
+    const payload = {
+      ts: fields.ts || new Date().toISOString(),
+      event: String(event),
+      remoteIp: normalizeRemoteIp(fields.remoteIp || ''),
+      clientType: String(fields.clientType || ''),
+      clientName: String(fields.clientName || ''),
+      reason: String(fields.reason || ''),
+    };
+    if (fields.scope) payload.scope = String(fields.scope);
+    if (fields.retryAfterMs !== undefined) payload.retryAfterMs = Number(fields.retryAfterMs);
+    if (fields.remainingAttempts !== undefined) {
+      payload.remainingAttempts = Number(fields.remainingAttempts);
+    }
+    if (fields.clientId) payload.clientId = String(fields.clientId);
+    if (fields.mediaTransport) payload.mediaTransport = String(fields.mediaTransport);
+
+    if (typeof options.onAuditEvent === 'function') {
+      try {
+        options.onAuditEvent(payload);
+      } catch {
+        // ignore audit sink error
+      }
+    }
+    daemonEvents.emit('audit_event', payload);
+  }
+
   const authManager = new AuthManager({
     pin: options.pin,
     pinTtlMs: options.pinTtlMs,
     sessionTtlMs: options.sessionTtlMs,
+    onAuditEvent: (ev) => {
+      if (typeof options.onAuditEvent === 'function') {
+        try {
+          options.onAuditEvent(ev);
+        } catch {
+          // ignore audit sink error
+        }
+      }
+      daemonEvents.emit('audit_event', ev);
+    },
   });
   const telemetry = new TelemetryTracker();
 
@@ -363,7 +404,19 @@ export function createHostDaemon(options = {}) {
   }
   let captureRestartTimer = null;
   let captureRestartAttempts = 0;
-  const MAX_CAPTURE_RESTART_RETRIES = 3;
+  const MAX_CAPTURE_RESTART_RETRIES = 24;
+  const DEFAULT_CAPTURE_RESTART_BACKOFF_MS = [1000, 2000, 3000, 5000];
+  const captureRestartBackoffMs =
+    Array.isArray(options.captureRestartBackoffMs) &&
+    options.captureRestartBackoffMs.length > 0 &&
+    options.captureRestartBackoffMs.every((v) => Number.isFinite(Number(v)) && Number(v) > 0)
+      ? options.captureRestartBackoffMs.map((v) => Number(v))
+      : DEFAULT_CAPTURE_RESTART_BACKOFF_MS;
+  const activityKickCooldownMs =
+    Number.isFinite(Number(options.activityKickCooldownMs)) && Number(options.activityKickCooldownMs) >= 0
+      ? Number(options.activityKickCooldownMs)
+      : 1500;
+  let lastActivityKickAtMs = 0;
 
   function updateActivePresetState(nextPreset) {
     if (!nextPreset || typeof nextPreset !== 'object') return;
@@ -388,14 +441,20 @@ export function createHostDaemon(options = {}) {
   }
 
   function scheduleCaptureRestart() {
-    if (stopped || captureRestartTimer) return;
+    if (stopped || captureRestartTimer || streaming) return;
     if (!wssHub || wssHub.authenticatedClients.length === 0) return;
     if (captureRestartAttempts >= MAX_CAPTURE_RESTART_RETRIES) return;
+    const attemptIdx = captureRestartAttempts;
     captureRestartAttempts += 1;
+    const delayMs =
+      captureRestartBackoffMs[Math.min(attemptIdx, captureRestartBackoffMs.length - 1)];
     captureRestartTimer = setTimeout(() => {
       captureRestartTimer = null;
       if (stopped || !agentBridge?.isRunning) return;
-      if (!wssHub || wssHub.authenticatedClients.length === 0) return;
+      if (!wssHub || wssHub.authenticatedClients.length === 0) {
+        captureRestartAttempts = 0;
+        return;
+      }
       if (streaming) {
         captureRestartAttempts = 0;
         return;
@@ -411,10 +470,24 @@ export function createHostDaemon(options = {}) {
             scheduleCaptureRestart();
           }
         });
-    }, 1000);
+    }, delayMs);
     if (typeof captureRestartTimer.unref === 'function') {
       captureRestartTimer.unref();
     }
+  }
+
+  function maybeKickStreamOnActivity() {
+    if (stopped || streaming || !autoStartStream || !agentBridge?.isRunning) return false;
+    if (!wssHub || wssHub.authenticatedClients.length === 0) return false;
+    const now = Date.now();
+    if (now - lastActivityKickAtMs < activityKickCooldownMs) return false;
+    lastActivityKickAtMs = now;
+    ensureStreaming().catch(() => {
+      if (!stopped && wssHub && wssHub.authenticatedClients.length > 0) {
+        scheduleCaptureRestart();
+      }
+    });
+    return true;
   }
 
   const ALLOWED_MOUSE_INPUT_KEYS = [
@@ -502,6 +575,20 @@ export function createHostDaemon(options = {}) {
         return { stoppedOnIdle: true, activeDisplay: activeDisplayId, activePreset };
       }
 
+      if (!Array.isArray(displays) || displays.length === 0) {
+        const dispRes = await agentBridge.listDisplays(false).catch(() => null);
+        if (Array.isArray(dispRes?.displays) && dispRes.displays.length > 0) {
+          displays = dispRes.displays;
+          if (!activeDisplayId) {
+            const primary = displays.find((d) => d.isPrimary) || displays[0];
+            activeDisplayId = primary.displayId ?? primary.id ?? null;
+          }
+        }
+        if (Array.isArray(dispRes?.presets) && dispRes.presets.length > 0 && presets.length === 0) {
+          presets = dispRes.presets;
+        }
+      }
+
       stopRequestedWhileStarting = false;
       const audioEnabled = audioSource !== 'off' && audioSource !== 'none';
       const streamOpts = {
@@ -543,6 +630,12 @@ export function createHostDaemon(options = {}) {
       }
       if (res?.video?.displayId) {
         activeDisplayId = res.video.displayId;
+      }
+      if (!Array.isArray(displays) || displays.length === 0) {
+        const dispRes = await agentBridge.listDisplays(false).catch(() => null);
+        if (Array.isArray(dispRes?.displays) && dispRes.displays.length > 0) {
+          displays = dispRes.displays;
+        }
       }
       return res;
     });
@@ -606,6 +699,34 @@ export function createHostDaemon(options = {}) {
     });
   }
 
+  function getConnectedClientsSnapshot() {
+    const active = wssHub ? wssHub.authenticatedClients : [];
+    const clients = active.map((c) => ({
+      clientId: c.session?.clientId || null,
+      remoteIp: normalizeRemoteIp(c.remoteIp || c.session?.remoteIp || ''),
+      clientType: String(c.session?.clientType || 'unknown'),
+      clientName: String(c.session?.clientName || ''),
+      mediaTransport: String(c.mediaTransport || 'wss'),
+      connectedAtMs: c.session?.createdAtMs ?? null,
+    }));
+    return {
+      activeClients: clients.length,
+      clients,
+    };
+  }
+
+  function emitClientsChanged() {
+    const payload = getConnectedClientsSnapshot();
+    if (typeof options.onClientsChanged === 'function') {
+      try {
+        options.onClientsChanged(payload);
+      } catch {
+        // ignore listener error
+      }
+    }
+    daemonEvents.emit('clients_changed', payload);
+  }
+
   function buildStatusPayload() {
     const wssStats = wssHub ? wssHub.getAggregateStats() : { authenticatedClients: 0, droppedWss: 0 };
     return {
@@ -615,6 +736,7 @@ export function createHostDaemon(options = {}) {
       protocolVersion: 1,
       authRequired: true,
       isAdminElevated,
+      hostAgentLaunchMode: agentBridge?.launchMode || null,
       uptimeMs: Date.now() - startedAtMs,
       tls: {
         certSha256: certs?.certSha256 || '',
@@ -650,6 +772,19 @@ export function createHostDaemon(options = {}) {
           roomCode: rendezvousInfo?.roomCode || roomCode || null,
         },
       },
+    };
+  }
+
+  function buildRedactedStatusPayload(req) {
+    const localIp = normalizeRemoteIp(req?.socket?.localAddress);
+    const matchedEp = localIp ? boundHttpsEndpoints.find((ep) => ep.ip === localIp) : null;
+    const httpsPort = matchedEp?.httpsPort ?? boundHttpsEndpoints[0]?.httpsPort ?? 0;
+    return {
+      ok: true,
+      redacted: true,
+      protocolVersion: '1.7',
+      ports: { https: httpsPort },
+      tls: { certSha256: certs?.certSha256 || '' },
     };
   }
 
@@ -703,7 +838,12 @@ export function createHostDaemon(options = {}) {
     }
 
     if (req.method === 'GET' && pathname === '/api/status') {
-      sendJson(res, 200, buildStatusPayload());
+      const authRes = authManager.isRequestAuthorized(req, { allowLoopback: true });
+      if (authRes.authorized) {
+        sendJson(res, 200, buildStatusPayload());
+      } else {
+        sendJson(res, 200, buildRedactedStatusPayload(req));
+      }
       return;
     }
 
@@ -851,6 +991,7 @@ export function createHostDaemon(options = {}) {
   }
 
   function wireWsClient(client) {
+    let clientWasAuthenticated = false;
     client.on('error', () => {});
     client.on('controlMessage', async (msg) => {
       if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return;
@@ -877,8 +1018,20 @@ export function createHostDaemon(options = {}) {
         if (msg.sessionToken) {
           session = authManager.validateToken(String(msg.sessionToken));
           if (!session) {
+            emitAudit('auth_fail', {
+              remoteIp: client.remoteIp,
+              clientType: msg.clientType || 'ws',
+              clientName: msg.clientName || '',
+              reason: 'ERR_INVALID_TOKEN',
+            });
             client.sendJson({ type: 'auth_error', code: 'ERR_INVALID_TOKEN', message: 'Invalid or expired token' });
             return;
+          }
+          if ((!session.clientType || session.clientType === 'unknown' || session.clientType === 'http') && msg.clientType) {
+            session.clientType = String(msg.clientType);
+          }
+          if (!session.clientName && msg.clientName) {
+            session.clientName = String(msg.clientName);
           }
         } else {
           const authRes = authManager.authenticatePin(msg.pin, client.remoteIp, {
@@ -889,6 +1042,7 @@ export function createHostDaemon(options = {}) {
             client.sendJson({
               type: 'auth_error',
               code: authRes.error,
+              ...(authRes.scope ? { scope: authRes.scope } : {}),
               remainingAttempts: authRes.remainingAttempts,
               retryAfterMs: authRes.retryAfterMs,
             });
@@ -897,6 +1051,8 @@ export function createHostDaemon(options = {}) {
           session = authRes.session;
         }
 
+        const isFirstAuth = !clientWasAuthenticated;
+        clientWasAuthenticated = true;
         const requestedTransport = msg.mediaTransport === 'udp' ? 'udp' : 'wss';
         client.markAuthenticated(session, requestedTransport);
         const rawAuthFec = msg.mediaFecPercent !== undefined ? msg.mediaFecPercent : msg.fecPercent;
@@ -907,6 +1063,17 @@ export function createHostDaemon(options = {}) {
           if (udpServer && defaultFecPercent !== undefined) {
             udpServer.setPeerFecPercent(session.token, client.mediaFecPercent);
           }
+        }
+        if (isFirstAuth) {
+          emitAudit('client_connected', {
+            remoteIp: client.remoteIp,
+            clientType: session.clientType,
+            clientName: session.clientName,
+            clientId: session.clientId,
+            mediaTransport: client.mediaTransport,
+            reason: '',
+          });
+          emitClientsChanged();
         }
         agentBridge?.startHeartbeat();
 
@@ -920,6 +1087,15 @@ export function createHostDaemon(options = {}) {
               statusType: 'STREAM_START_ERROR',
               detail: { message: err.message },
             });
+            if (
+              !stopped &&
+              !client._closed &&
+              client.authenticated &&
+              wssHub &&
+              wssHub.authenticatedClients.length > 0
+            ) {
+              scheduleCaptureRestart();
+            }
           }
           if (client._closed || !client.authenticated) {
             await maybeStopStreamIfIdle().catch(() => {});
@@ -1066,6 +1242,7 @@ export function createHostDaemon(options = {}) {
               return null;
             }
             streaming = true;
+            clearCaptureRestartTimer({ resetAttempts: true });
             activeDisplayId = res?.video?.displayId || msg.displayId;
             if (res?.video?.preset) {
               updateActivePresetState(res.video.preset);
@@ -1091,6 +1268,19 @@ export function createHostDaemon(options = {}) {
         }
 
         if (type === 'request_idr') {
+          if (!streaming) {
+            maybeKickStreamOnActivity();
+            if (autoStartStream) {
+              client.sendJson({
+                type: 'rpc_result',
+                id: msg.id,
+                cmd: 'request_idr',
+                ok: true,
+                result: { ok: false, streamRestartRequested: true },
+              });
+              return;
+            }
+          }
           const idrPayload = await enqueueStreamControl(async () => {
             if (stopped || client._closed || !client.authenticated) return null;
             if (stopOnLastDisconnect && (!wssHub || wssHub.authenticatedClients.length === 0)) return null;
@@ -1104,6 +1294,9 @@ export function createHostDaemon(options = {}) {
         }
 
         if (type === 'input_mouse') {
+          if (!streaming) {
+            maybeKickStreamOnActivity();
+          }
           const cleanMouse = sanitizeInputPayload(msg, ALLOWED_MOUSE_INPUT_KEYS);
           const res = await agentBridge.injectMouse(cleanMouse);
           if (msg.ack) {
@@ -1120,6 +1313,9 @@ export function createHostDaemon(options = {}) {
         }
 
         if (type === 'input_key') {
+          if (!streaming) {
+            maybeKickStreamOnActivity();
+          }
           const cleanKey = sanitizeInputPayload(msg, ALLOWED_KEY_INPUT_KEYS);
           const res = await agentBridge.injectKey(cleanKey);
           if (msg.ack) {
@@ -1175,12 +1371,25 @@ export function createHostDaemon(options = {}) {
       }
     });
 
-    client.once('close', () => {
+    client.once('close', ({ code, reason } = {}) => {
       if (client.sessionToken) {
         udpServer?.removePeerByToken(client.sessionToken);
       }
+      if (!wssHub || wssHub.authenticatedClients.length === 0) {
+        clearCaptureRestartTimer({ resetAttempts: true });
+      }
       if (agentBridge?.isRunning) {
         agentBridge.releaseAllKeys().catch(() => {});
+      }
+      if (clientWasAuthenticated && !client._kickedByHost) {
+        emitAudit('client_disconnected', {
+          remoteIp: client.remoteIp,
+          clientType: client.session?.clientType || '',
+          clientName: client.session?.clientName || '',
+          clientId: client.session?.clientId || '',
+          reason: stopped ? 'HOST_STOPPED' : reason || (code ? `WS_CLOSE_${code}` : 'WS_CLOSED'),
+        });
+        emitClientsChanged();
       }
       maybeStopStreamIfIdle().catch(() => {});
     });
@@ -1205,8 +1414,13 @@ export function createHostDaemon(options = {}) {
     const bindIps = validNics.map((n) => n.ipv4);
     certs = ensureLanCerts(bindIps, certDir, {
       includeLoopback: allowLoopback,
-      dnsNames: ['localhost', os.hostname()],
+      dnsNames: ['localhost', 'campusstream.local'],
     });
+    if (certs.caReplaced) {
+      emitAudit('ca_rotated', {
+        reason: certs.caReplaceReason || 'CA_ROTATED',
+      });
+    }
 
     udpServer = new UdpMediaServer({
       nics: validNics,
@@ -1253,8 +1467,14 @@ export function createHostDaemon(options = {}) {
     udpServer.on('udpInput', ({ input }) => {
       if (!agentBridge?.isRunning || !input || typeof input !== 'object' || Array.isArray(input)) return;
       if (input.type === 'input_mouse') {
+        if (!streaming) {
+          maybeKickStreamOnActivity();
+        }
         agentBridge.injectMouse(sanitizeInputPayload(input, ALLOWED_MOUSE_INPUT_KEYS)).catch(() => {});
       } else if (input.type === 'input_key') {
+        if (!streaming) {
+          maybeKickStreamOnActivity();
+        }
         agentBridge.injectKey(sanitizeInputPayload(input, ALLOWED_KEY_INPUT_KEYS)).catch(() => {});
       }
     });
@@ -1560,6 +1780,7 @@ export function createHostDaemon(options = {}) {
       ready: started && !stopped,
       pid: process.pid,
       agentPid: agentBridge?.pid || null,
+      hostAgentLaunchMode: agentBridge?.launchMode || null,
       hostId,
       hostName,
       isAdminElevated,
@@ -1575,8 +1796,67 @@ export function createHostDaemon(options = {}) {
     };
   }
 
+  async function disconnectAllClients(reason = 'KICKED_BY_HOST') {
+    const cleanReason = String(reason || 'KICKED_BY_HOST');
+    const targets = wssHub ? [...wssHub.authenticatedClients] : [];
+    const kickedMeta = [];
+
+    for (const client of targets) {
+      client._kickedByHost = true;
+      kickedMeta.push({
+        remoteIp: client.remoteIp || client.session?.remoteIp || '',
+        clientType: client.session?.clientType || '',
+        clientName: client.session?.clientName || '',
+        clientId: client.session?.clientId || '',
+      });
+      try {
+        client.sendJson({ type: 'disconnect', reason: cleanReason });
+      } catch {
+        // ignore
+      }
+      try {
+        if (
+          client.ws &&
+          (client.ws.readyState === WebSocket.OPEN || client.ws.readyState === WebSocket.CONNECTING)
+        ) {
+          const closeReason = Buffer.from(cleanReason, 'utf8').subarray(0, 120).toString('utf8');
+          client.ws.close(4003, closeReason);
+        }
+      } catch {
+        // ignore
+      }
+      if (client.sessionToken) {
+        authManager.revokeToken(client.sessionToken);
+        udpServer?.removePeerByToken(client.sessionToken);
+      }
+      client.dispose();
+    }
+
+    for (const leftoverToken of authManager.revokeAllSessions()) {
+      udpServer?.removePeerByToken(leftoverToken);
+    }
+
+    clearCaptureRestartTimer({ resetAttempts: true });
+    await maybeStopStreamIfIdle().catch(() => {});
+    if (agentBridge?.isRunning) {
+      await agentBridge.releaseAllKeys().catch(() => {});
+    }
+
+    if (kickedMeta.length > 0) {
+      for (const meta of kickedMeta) {
+        emitAudit('client_kicked', { ...meta, reason: cleanReason });
+      }
+    } else {
+      emitAudit('client_kicked', { reason: cleanReason });
+    }
+    emitClientsChanged();
+
+    return { ok: true, disconnectedCount: targets.length, reason: cleanReason };
+  }
+
   async function stop() {
     if (stopped) return;
+    const hadActiveClients = wssHub ? wssHub.authenticatedClients.length > 0 : false;
     stopped = true;
     clearCaptureRestartTimer({ resetAttempts: true });
 
@@ -1603,6 +1883,9 @@ export function createHostDaemon(options = {}) {
 
     if (wssHub) {
       await wssHub.close().catch(() => {});
+    }
+    if (hadActiveClients) {
+      emitClientsChanged();
     }
 
     if (udpServer) {
@@ -1638,10 +1921,17 @@ export function createHostDaemon(options = {}) {
     stop,
     ensureStreaming,
     setDisplayRefreshRate,
+    disconnectAllClients,
+    getClients: getConnectedClientsSnapshot,
     getConnectionInfo,
     getStatus: buildStatusPayload,
     getTelemetry: buildTelemetryPayload,
     getAuthManager: () => authManager,
+    on: (...args) => daemonEvents.on(...args),
+    off: (...args) => daemonEvents.off(...args),
+    once: (...args) => daemonEvents.once(...args),
+    removeListener: (...args) => daemonEvents.removeListener(...args),
+    removeAllListeners: (...args) => daemonEvents.removeAllListeners(...args),
   };
 }
 

@@ -8,6 +8,16 @@ const sidebarHostText = document.getElementById('sidebar-host-text');
 const sidebarClientDot = document.getElementById('sidebar-client-dot');
 const sidebarClientText = document.getElementById('sidebar-client-text');
 const sidebarTrayHint = document.getElementById('sidebar-tray-hint');
+const appVersionEl = document.getElementById('app-version');
+
+const caUpgradeBanner = document.getElementById('ca-upgrade-banner');
+const caUpgradeDesc = document.getElementById('ca-upgrade-desc');
+const btnUpgradeCa = document.getElementById('btn-upgrade-ca');
+const btnDismissCaBanner = document.getElementById('btn-dismiss-ca-banner');
+
+const autostartPromptBanner = document.getElementById('autostart-prompt-banner');
+const btnEnableAutostartPrompt = document.getElementById('btn-enable-autostart-prompt');
+const btnDismissAutostartPrompt = document.getElementById('btn-dismiss-autostart-prompt');
 
 const hostElevationPill = document.getElementById('host-elevation-pill');
 const btnRestartAdmin = document.getElementById('btn-restart-admin');
@@ -16,11 +26,20 @@ const hostIdleBox = document.getElementById('host-idle-box');
 const hostActiveBox = document.getElementById('host-active-box');
 const hostPinEl = document.getElementById('host-pin');
 const hostPinInput = document.getElementById('host-pin-input');
+const hostPinErrorEl = document.getElementById('host-pin-error');
 const btnSetPin = document.getElementById('btn-set-pin');
 const btnRegenPin = document.getElementById('btn-regen-pin');
 const hostEndpointsEl = document.getElementById('host-endpoints');
 const hostUriEl = document.getElementById('host-uri');
+const hostClientsBar = document.getElementById('host-clients-bar');
+const hostClientsText = document.getElementById('host-clients-text');
+const btnKickAllMain = document.getElementById('btn-kick-all-main');
+const hostFirewallBadge = document.getElementById('host-firewall-badge');
+const btnFixFirewall = document.getElementById('btn-fix-firewall');
+const btnFixFirewallBanner = document.getElementById('btn-fix-firewall-banner');
+const btnFixFirewallNet = document.getElementById('btn-fix-firewall-net');
 const hostFirewallTip = document.getElementById('host-firewall-tip');
+const hostFirewallTipText = document.getElementById('host-firewall-tip-text');
 const hostQrPlaceholder = document.getElementById('host-qr-placeholder');
 const hostQrImg = document.getElementById('host-qr-img');
 const hostNicSel = document.getElementById('host-nic');
@@ -183,6 +202,8 @@ const toastEl = document.getElementById('toast');
 
 let currentHostState = { running: false, starting: false };
 let toastTimer = null;
+let caBannerDismissed = false;
+let lastFirewallStatus = null;
 
 function showToast(msg, durationMs = 2400) {
   toastEl.textContent = msg;
@@ -352,6 +373,100 @@ function renderDisplayRefreshRateBar() {
   }
 }
 
+function renderCaUpgradeBanner(caStatus) {
+  if (!caUpgradeBanner) return;
+  const status = caStatus || currentHostState?.caStatus || currentHostConfig?.caStatus || null;
+  if (!caBannerDismissed && status && status.exists && status.hasPrivateNameConstraints === false) {
+    if (caUpgradeDesc) {
+      const daysInfo = Number.isFinite(Number(status.daysRemaining))
+        ? `当前剩余有效期约 ${status.daysRemaining} 天，`
+        : '';
+      caUpgradeDesc.textContent =
+        `检测到旧版 Root CA 证书（${daysInfo}缺少 RFC 5280 私有网段约束 / nameConstraints，作用域过宽）。建议一键升级为 365 天私有网段限制 CA（Windows / Android 原生端无需安装 CA，仅浏览器 PWA 需重新信任）。`;
+    }
+    caUpgradeBanner.hidden = false;
+  } else {
+    caUpgradeBanner.hidden = true;
+  }
+}
+
+function renderAutostartPromptBanner() {
+  if (!autostartPromptBanner) return;
+  const shouldShow =
+    Boolean(currentHostState?.running) &&
+    Boolean(currentHostState?.shouldPromptAutoStart) &&
+    Boolean(currentHostConfig) &&
+    !currentHostConfig.autoStartHost &&
+    !currentHostConfig.autoStartPrompted;
+  autostartPromptBanner.hidden = !shouldShow;
+}
+
+function isFirewallFixNeeded(fw) {
+  return Boolean(
+    fw &&
+      fw.supported &&
+      fw.publicProfileActive &&
+      fw.firewallEnabled &&
+      fw.defaultInboundAction === 'block' &&
+      Array.isArray(fw.missingPorts) &&
+      fw.missingPorts.length > 0
+  );
+}
+
+function renderFirewallDiagnostics(fw) {
+  if (fw) lastFirewallStatus = fw;
+  const diag = fw || lastFirewallStatus;
+  const needsFix = isFirewallFixNeeded(diag);
+
+  if (hostFirewallBadge) {
+    if (!diag || !diag.supported) {
+      hostFirewallBadge.className = 'badge badge-info';
+      hostFirewallBadge.textContent = '防火墙检测待命';
+    } else if (needsFix) {
+      hostFirewallBadge.className = 'badge badge-warn';
+      hostFirewallBadge.textContent = `⚠️ 公用防火墙未放行 (${diag.missingPorts.join('/')})`;
+    } else {
+      hostFirewallBadge.className = 'badge badge-ok';
+      hostFirewallBadge.textContent = '🛡️ 校园网防火墙已放行';
+    }
+  }
+
+  if (hostFirewallTip) {
+    if (currentHostState?.running && needsFix) {
+      hostFirewallTip.hidden = false;
+      const missingText = Array.isArray(diag.missingPorts) && diag.missingPorts.length > 0
+        ? diag.missingPorts.join(', ')
+        : `${currentHostState.info?.httpsPort || 48443}, ${currentHostState.info?.udpPort || 48444}`;
+      if (hostFirewallTipText) {
+        hostFirewallTipText.textContent =
+          `提示：当前校园网处于 Windows“公用网络”防火墙，端口 ${missingText} 尚未放行，可能导致其他设备无法连入。`;
+      }
+    } else {
+      hostFirewallTip.hidden = true;
+    }
+  }
+}
+
+function renderActiveClientsBar(state) {
+  if (!hostClientsBar || !hostClientsText) return;
+  const activeCount = Number(
+    state?.activeClients ?? state?.status?.transport?.activeClients ?? 0
+  );
+  const clients = Array.isArray(state?.clients)
+    ? state.clients
+    : (Array.isArray(state?.status?.transport?.clients) ? state.status.transport.clients : []);
+  if (state?.running && activeCount > 0) {
+    const names = clients
+      .map((c) => c?.clientName || c?.remoteIp || '')
+      .filter(Boolean);
+    const desc = names.length > 0 ? names.join('、') : `${activeCount} 台设备`;
+    hostClientsText.textContent = `⚡ 正在被远程控制 (${activeCount})：${desc}`;
+    hostClientsBar.hidden = false;
+  } else {
+    hostClientsBar.hidden = true;
+  }
+}
+
 function renderElevationAndConfig(statusPayload) {
   if (!statusPayload) return;
   elevationState = {
@@ -393,6 +508,8 @@ function renderElevationAndConfig(statusPayload) {
     if (!currentHostState.running && currentHostConfig.permanentPin) {
       hostPinEl.textContent = currentHostConfig.permanentPin;
     }
+    renderCaUpgradeBanner(currentHostConfig.caStatus);
+    renderAutostartPromptBanner();
   }
 }
 
@@ -446,18 +563,21 @@ function renderHostState(state) {
       hostQrPlaceholder.hidden = true;
     }
 
-    const fw = currentHostState.status?.network?.firewall;
-    if (fw && fw.publicProfileBlockingLikely) {
-      hostFirewallTip.hidden = false;
-      hostFirewallTip.textContent = `提示：当前校园网可能处于 Windows“公用网络”防火墙，若其他设备连不上，请放行 TCP ${info.httpsPort} 与 UDP ${info.udpPort}。`;
-    } else {
-      hostFirewallTip.hidden = true;
-    }
+    const fw = currentHostState.firewall || currentHostState.status?.network?.firewall;
+    renderFirewallDiagnostics(fw);
   } else {
     hostQrImg.hidden = true;
     hostQrPlaceholder.hidden = false;
+    if (currentHostState.firewall) {
+      renderFirewallDiagnostics(currentHostState.firewall);
+    } else if (hostFirewallTip) {
+      hostFirewallTip.hidden = true;
+    }
   }
 
+  renderActiveClientsBar(currentHostState);
+  renderCaUpgradeBanner(currentHostState.caStatus);
+  renderAutostartPromptBanner();
   renderDisplayRefreshRateBar();
 
   if (Array.isArray(currentHostState.logs)) {
@@ -601,8 +721,17 @@ btnRestartAdmin?.addEventListener('click', async () => {
 
 btnSetPin?.addEventListener('click', async () => {
   const raw = String(hostPinInput?.value || '').trim();
-  if (!/^\d{6}$/.test(raw)) {
-    showToast('请输入 6 位纯数字连接码');
+  if (hostPinErrorEl) {
+    hostPinErrorEl.hidden = true;
+    hostPinErrorEl.textContent = '';
+  }
+  if (!/^\d{6,12}$/.test(raw)) {
+    const msg = '固定连接码须为至少 6 位纯数字（6–12 位）';
+    if (hostPinErrorEl) {
+      hostPinErrorEl.textContent = msg;
+      hostPinErrorEl.hidden = false;
+    }
+    showToast(msg, 3200);
     return;
   }
   btnSetPin.disabled = true;
@@ -612,9 +741,103 @@ btnSetPin?.addEventListener('click', async () => {
     if (res?.hostState) renderHostState(res.hostState);
     showToast(res?.restarted ? `已保存固定 PIN ${raw} 并平滑重启共享` : `已保存固定 PIN ${raw}`);
   } catch (err) {
-    showToast(`修改 PIN 失败: ${err.message}`);
+    const errMsg = err?.message || String(err);
+    if (hostPinErrorEl) {
+      hostPinErrorEl.textContent = errMsg;
+      hostPinErrorEl.hidden = false;
+    }
+    showToast(`修改 PIN 失败: ${errMsg}`, 3800);
   } finally {
     btnSetPin.disabled = false;
+  }
+});
+
+btnUpgradeCa?.addEventListener('click', async () => {
+  btnUpgradeCa.disabled = true;
+  const prevText = btnUpgradeCa.textContent;
+  btnUpgradeCa.textContent = '正在升级证书...';
+  try {
+    const res = await api.rotateCa();
+    if (res?.hostState) renderHostState(res.hostState);
+    renderCaUpgradeBanner(res?.caStatus);
+    showToast('已升级为 365 天私有网段限制 CA', 3200);
+  } catch (err) {
+    showToast(`升级 CA 失败: ${err.message}`, 3600);
+  } finally {
+    btnUpgradeCa.disabled = false;
+    btnUpgradeCa.textContent = prevText;
+  }
+});
+
+btnDismissCaBanner?.addEventListener('click', () => {
+  caBannerDismissed = true;
+  if (caUpgradeBanner) caUpgradeBanner.hidden = true;
+});
+
+btnEnableAutostartPrompt?.addEventListener('click', async () => {
+  btnEnableAutostartPrompt.disabled = true;
+  try {
+    const next = await api.updateHostConfig({ autoStartHost: true, autoStartPrompted: true });
+    currentHostConfig = next;
+    renderElevationAndConfig({ ...elevationState, hostConfig: next });
+    showToast('已开启：以后启动软件将自动开启共享', 2800);
+  } catch (err) {
+    showToast(`保存失败: ${err.message}`, 3200);
+  } finally {
+    btnEnableAutostartPrompt.disabled = false;
+  }
+});
+
+btnDismissAutostartPrompt?.addEventListener('click', async () => {
+  try {
+    const next = await api.updateHostConfig({ autoStartPrompted: true });
+    currentHostConfig = next;
+    renderAutostartPromptBanner();
+  } catch {
+    if (autostartPromptBanner) autostartPromptBanner.hidden = true;
+  }
+});
+
+async function handleFixFirewallClick(triggerBtn) {
+  const buttons = [btnFixFirewall, btnFixFirewallBanner, btnFixFirewallNet].filter(Boolean);
+  const prevTexts = new Map(buttons.map((b) => [b, b.textContent]));
+  for (const b of buttons) b.disabled = true;
+  if (triggerBtn) triggerBtn.textContent = '正在修复防火墙...';
+  try {
+    const res = await api.fixFirewall();
+    if (res?.firewall) {
+      renderFirewallDiagnostics(res.firewall);
+    }
+    if (res?.ok) {
+      showToast('已成功添加校园网私网段防火墙规则（TCP 48443 / UDP 48444）', 3200);
+    } else if (res?.canceled) {
+      showToast(res.error || '未完成 UAC 授权，已取消防火墙修复', 3200);
+    } else {
+      showToast(`修复防火墙失败: ${res?.error || '未知错误'}`, 3600);
+    }
+  } catch (err) {
+    showToast(`修复防火墙失败: ${err.message}`, 3600);
+  } finally {
+    for (const b of buttons) {
+      b.disabled = false;
+      b.textContent = prevTexts.get(b) || '修复防火墙规则';
+    }
+  }
+}
+
+btnFixFirewall?.addEventListener('click', () => handleFixFirewallClick(btnFixFirewall));
+btnFixFirewallBanner?.addEventListener('click', () => handleFixFirewallClick(btnFixFirewallBanner));
+btnFixFirewallNet?.addEventListener('click', () => handleFixFirewallClick(btnFixFirewallNet));
+
+btnKickAllMain?.addEventListener('click', async () => {
+  btnKickAllMain.disabled = true;
+  try {
+    await api.disconnectAllClients();
+    showToast('已断开所有远程控制连接');
+  } catch (err) {
+    showToast(`断开连接失败: ${err.message}`);
+  } finally {
+    btnKickAllMain.disabled = false;
   }
 });
 
@@ -820,12 +1043,22 @@ function escapeHtml(s) {
 }
 
 (async () => {
-  const elev = await api.getElevationStatus().catch(() => null);
+  const [appInfo, elev, fwCheck] = await Promise.all([
+    api.getAppInfo().catch(() => null),
+    api.getElevationStatus().catch(() => null),
+    api.checkFirewall?.().catch(() => null),
+  ]);
+  if (appInfo?.version) {
+    const vLabel = `v${appInfo.version}`;
+    if (appVersionEl) appVersionEl.textContent = vLabel;
+    document.title = `CampusStream 校园极速远控 ${vLabel}`;
+  }
   if (elev?.hostConfig?.hostOptions && elev.hostConfig.permanentPin !== '000000') {
     hostSettings = normalizeSettings(elev.hostConfig.hostOptions);
     saveHostSettings({ persistMain: false });
   }
   updateHostSettingsUi();
+  if (fwCheck) renderFirewallDiagnostics(fwCheck);
   await refreshNics();
   const [hostState, clientState] = await Promise.all([api.getHostState(), api.getClientState()]);
   if (elev) renderElevationAndConfig(elev);

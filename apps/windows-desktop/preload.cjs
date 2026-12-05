@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('campusDesktop', {
   getElevationStatus: () => ipcRenderer.invoke('app:getElevationStatus'),
   restartAsAdmin: () => ipcRenderer.invoke('app:restartAsAdmin'),
   setAutostart: (opts) => ipcRenderer.invoke('app:setAutostart', opts || {}),
+  checkFirewall: () => ipcRenderer.invoke('app:checkFirewall'),
+  fixFirewall: () => ipcRenderer.invoke('app:fixFirewall'),
 
   listNics: (opts) => ipcRenderer.invoke('net:listNics', opts || {}),
   parsePairingUri: (rawUri) => ipcRenderer.invoke('client:parseUri', rawUri),
@@ -22,9 +24,14 @@ contextBridge.exposeInMainWorld('campusDesktop', {
   updateHostConfig: (partial) => ipcRenderer.invoke('host:updateConfig', partial || {}),
   setPin: (pin) => ipcRenderer.invoke('host:setPin', pin),
   regeneratePin: () => ipcRenderer.invoke('host:regeneratePin'),
+  rotateCa: () => ipcRenderer.invoke('host:rotateCa'),
+  disconnectAllClients: () => ipcRenderer.invoke('host:disconnectAll'),
   setDisplayRefreshRate: (opts) => ipcRenderer.invoke('host:setDisplayRefreshRate', opts || {}),
   startHost: (opts) => ipcRenderer.invoke('host:start', opts || {}),
   stopHost: () => ipcRenderer.invoke('host:stop'),
+
+  getIndicatorState: () => ipcRenderer.invoke('indicator:getState'),
+  onIndicatorUpdate: (cb) => subscribe('indicator:update', cb),
 
   listDevices: () => ipcRenderer.invoke('devices:list'),
   saveDevice: (device) => ipcRenderer.invoke('devices:save', device),

@@ -25,6 +25,8 @@ data class StreamSettings(
     val hapticEnabled: Boolean = true,
     val autoReconnect: Boolean = true,
     val cursorAutoFollowZoom: Boolean = true,
+    val showQuickHotkeyBar: Boolean = false,
+    val imeSyncMode: String = "live",
 ) {
     fun normalized(): StreamSettings = StreamSettings(
         resolution = when (resolution.trim().lowercase()) {
@@ -59,6 +61,8 @@ data class StreamSettings(
         hapticEnabled = hapticEnabled,
         autoReconnect = autoReconnect,
         cursorAutoFollowZoom = cursorAutoFollowZoom,
+        showQuickHotkeyBar = showQuickHotkeyBar,
+        imeSyncMode = if (imeSyncMode.trim().lowercase() == "draft") "draft" else "live",
     )
 
     fun resolvedPresetId(): String = when (resolution) {
@@ -106,6 +110,8 @@ data class StreamSettings(
         .put("hapticEnabled", hapticEnabled)
         .put("autoReconnect", autoReconnect)
         .put("cursorAutoFollowZoom", cursorAutoFollowZoom)
+        .put("showQuickHotkeyBar", showQuickHotkeyBar)
+        .put("imeSyncMode", imeSyncMode)
 
     companion object {
         const val MIN_BITRATE_MBPS = 4
@@ -146,6 +152,8 @@ data class StreamSettings(
             hapticEnabled = obj.optBoolean("hapticEnabled", true),
             autoReconnect = obj.optBoolean("autoReconnect", true),
             cursorAutoFollowZoom = obj.optBoolean("cursorAutoFollowZoom", true),
+            showQuickHotkeyBar = obj.optBoolean("showQuickHotkeyBar", false),
+            imeSyncMode = obj.optString("imeSyncMode", "live"),
         ).normalized()
     }
 }

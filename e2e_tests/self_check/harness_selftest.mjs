@@ -1209,13 +1209,13 @@ setInterval(() => {}, 1000);
       assert.ok(tlsRej && typeof tlsRej.then === 'function', 'inspectTlsCert must return rejected Promise');
       await assert.rejects(tlsRej, (err) => err instanceof HarnessError && err.code === ERROR_CODES.ASSERTION_FAILED);
 
-      const baseline = checkWorkspaceBaseline(parentWorkspaceRoot);
+      const baseline = checkWorkspaceBaseline(workspaceRoot);
       assert.equal(
         baseline.ok,
         true,
-        `Workspace baseline integrity violation: ${JSON.stringify(baseline)}`
+        `Repository baseline integrity violation: ${JSON.stringify(baseline)}`
       );
-      assert.equal(baseline.baselineCount, 18);
+      assert.equal(baseline.baselineCount, 11);
 
       const assertHelpers = createAssertHelpers();
       assertHelpers.assertTargetExists(path.join(e2eRoot, 'runner.mjs'));

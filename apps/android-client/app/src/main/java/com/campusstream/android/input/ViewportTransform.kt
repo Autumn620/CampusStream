@@ -26,6 +26,9 @@ class ViewportTransform(
         private set
     var panY: Float = 0.0f
         private set
+    var imeBottomOverlapPx: Float = 0.0f
+        private set
+    private var imeAutoPanDeltaY: Float = 0.0f
 
     val isZoomed: Boolean
         get() = zoomScale > 1.02f
@@ -56,6 +59,25 @@ class ViewportTransform(
 
     val maxPanY: Float
         get() = max(0f, (scaledHeight - viewHeight.coerceAtLeast(1).toFloat()) / 2f)
+
+    private fun panYBounds(): Pair<Float, Float> {
+        val ch = viewHeight.coerceAtLeast(1).toFloat()
+        val sh = scaledHeight
+        val baseMax = max(0f, (sh - ch) / 2f)
+        val overlap = imeBottomOverlapPx.coerceAtLeast(0f)
+        if (overlap <= 0.5f) {
+            return -baseMax to baseMax
+        }
+        val visibleBottom = (ch - overlap).coerceAtLeast(1f)
+        val centeredDrawTop = (ch - sh) / 2f
+        val minDrawTop = if (sh <= visibleBottom) {
+            min(0f, centeredDrawTop)
+        } else {
+            min(visibleBottom - sh, ch - sh)
+        }
+        val minPan = min(minDrawTop - centeredDrawTop, -baseMax)
+        return minPan to baseMax
+    }
 
     fun setViewSize(width: Int, height: Int) {
         viewWidth = width.coerceAtLeast(1)
@@ -107,12 +129,13 @@ class ViewportTransform(
     }
 
     fun panToKeepPointVisible(xNorm: Float, yNorm: Float, marginRatio: Float = 0.08f): Boolean {
-        if (!isZoomed) return false
+        if (!isZoomed && imeBottomOverlapPx <= 0.5f) return false
         val cw = viewWidth.coerceAtLeast(1).toFloat()
         val ch = viewHeight.coerceAtLeast(1).toFloat()
+        val effectiveBottom = (ch - imeBottomOverlapPx.coerceAtLeast(0f)).coerceAtLeast(1f)
         val (vx, vy) = mapNormToView(xNorm, yNorm)
         val marginX = cw * marginRatio.coerceIn(0f, 0.3f)
-        val marginY = ch * marginRatio.coerceIn(0f, 0.3f)
+        val marginY = effectiveBottom * marginRatio.coerceIn(0f, 0.3f)
         val shiftX = when {
             vx < marginX -> marginX - vx
             vx > cw - marginX -> (cw - marginX) - vx
@@ -120,7 +143,7 @@ class ViewportTransform(
         }
         val shiftY = when {
             vy < marginY -> marginY - vy
-            vy > ch - marginY -> (ch - marginY) - vy
+            vy > effectiveBottom - marginY -> (effectiveBottom - marginY) - vy
             else -> 0f
         }
         if (shiftX == 0f && shiftY == 0f) return false
@@ -130,6 +153,39 @@ class ViewportTransform(
         panY += shiftY
         clamp()
         return panX != oldPanX || panY != oldPanY
+    }
+
+    /**
+     * Temporarily reserves [overlapPx] at the bottom of the viewport for the soft keyboard +
+     * accessory bar, automatically shifting the canvas upward if [focusYNorm] (e.g. cursor)
+     * would otherwise be obscured, and smoothly restoring the prior vertical pan when closed.
+     */
+    fun setImeBottomOverlap(overlapPx: Float, focusYNorm: Float? = null, marginPx: Float = 36f): Boolean {
+        val nextOverlap = overlapPx.coerceAtLeast(0f)
+        if (nextOverlap == imeBottomOverlapPx && (nextOverlap == 0f || focusYNorm == null)) {
+            return false
+        }
+        val oldPanY = panY
+        if (imeAutoPanDeltaY != 0f) {
+            panY -= imeAutoPanDeltaY
+            imeAutoPanDeltaY = 0f
+        }
+        imeBottomOverlapPx = nextOverlap
+        clamp()
+
+        if (nextOverlap > 0.5f && focusYNorm != null) {
+            val ch = viewHeight.coerceAtLeast(1).toFloat()
+            val visibleBottom = (ch - nextOverlap).coerceAtLeast(marginPx + 1f)
+            val safeLimitY = (visibleBottom - marginPx).coerceAtLeast(1f)
+            val (_, curVy) = mapNormToView(0.5f, focusYNorm)
+            if (curVy > safeLimitY) {
+                val basePanY = panY
+                panY += (safeLimitY - curVy)
+                clamp()
+                imeAutoPanDeltaY = panY - basePanY
+            }
+        }
+        return panY != oldPanY
     }
 
     fun snapIfNearOne() {
@@ -142,14 +198,15 @@ class ViewportTransform(
         zoomScale = minZoom
         panX = 0f
         panY = 0f
+        imeAutoPanDeltaY = 0f
     }
 
     fun clamp() {
         zoomScale = zoomScale.coerceIn(minZoom, maxZoom)
         val mx = maxPanX
-        val my = maxPanY
+        val (minY, maxY) = panYBounds()
         panX = panX.coerceIn(-mx, mx)
-        panY = panY.coerceIn(-my, my)
+        panY = panY.coerceIn(minY, maxY)
     }
 
     fun mapViewToNorm(x: Float, y: Float): Pair<Float, Float> {

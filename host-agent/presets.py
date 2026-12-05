@@ -4,10 +4,41 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
+import sys
 from typing import Any
 
-PRESETS_FILE = Path(__file__).resolve().with_name("presets.json")
+if not getattr(sys, "frozen", False):
+    _PRESETS_DIR = str(Path(__file__).resolve().parent)
+    if _PRESETS_DIR not in sys.path:
+        sys.path.insert(0, _PRESETS_DIR)
+
+from ffmpeg_setup import _resolve_core_root
+
+
+def resolve_presets_file() -> Path:
+    """Locate presets.json across CAMPUS_CORE_ROOT, frozen core root, source dir, and _MEIPASS."""
+    candidates: list[Path] = []
+    env_root = os.environ.get("CAMPUS_CORE_ROOT")
+    if env_root:
+        env_dir = Path(env_root).expanduser()
+        if env_dir.is_dir():
+            candidates.append(env_dir.resolve() / "host-agent" / "presets.json")
+    candidates.append(_resolve_core_root() / "host-agent" / "presets.json")
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass)
+        candidates.append(mp / "host-agent" / "presets.json")
+        candidates.append(mp / "presets.json")
+    candidates.append(Path(__file__).resolve().with_name("presets.json"))
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return Path(__file__).resolve().with_name("presets.json")
+
+
+PRESETS_FILE = resolve_presets_file()
 MAX_ALLOWED_BITRATE_KBPS = 250_000
 MIN_ALLOWED_BITRATE_KBPS = 500
 MIN_ALLOWED_FPS = 10
@@ -59,7 +90,7 @@ class StreamPreset:
 
 
 def load_presets_config(path: Path | str | None = None) -> dict[str, Any]:
-    target = Path(path) if path is not None else PRESETS_FILE
+    target = Path(path) if path is not None else resolve_presets_file()
     with target.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
     if "presets" not in data or not isinstance(data["presets"], dict):

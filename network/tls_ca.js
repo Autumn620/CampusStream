@@ -54,10 +54,141 @@ export function parseCertSanDns(certPem) {
   return Array.from(dns).sort();
 }
 
+const PRIVATE_LAN_IPV4_CIDRS = Object.freeze([
+  { network: '10.0.0.0', mask: '255.0.0.0', uintNet: 0x0a000000, uintMask: 0xff000000 },
+  { network: '172.16.0.0', mask: '255.240.0.0', uintNet: 0xac100000, uintMask: 0xfff00000 },
+  { network: '192.168.0.0', mask: '255.255.0.0', uintNet: 0xc0a80000, uintMask: 0xffff0000 },
+  { network: '127.0.0.0', mask: '255.0.0.0', uintNet: 0x7f000000, uintMask: 0xff000000 },
+]);
+const PRIVATE_LAN_DNS_NAMES = Object.freeze(['localhost', '.local']);
+
+function encodeIpv4ConstraintBytes(ipStr, maskStr) {
+  const ipParts = ipStr.split('.').map(Number);
+  const maskParts = maskStr.split('.').map(Number);
+  return String.fromCharCode(...ipParts, ...maskParts);
+}
+
+function ipv4BytesToUint32(bytesStr, offset = 0) {
+  return (
+    (((bytesStr.charCodeAt(offset) & 0xff) << 24) |
+      ((bytesStr.charCodeAt(offset + 1) & 0xff) << 16) |
+      ((bytesStr.charCodeAt(offset + 2) & 0xff) << 8) |
+      (bytesStr.charCodeAt(offset + 3) & 0xff)) >>>
+    0
+  );
+}
+
+function buildPrivateNameConstraintsAsn1() {
+  const asn1 = forge.asn1;
+  const subtrees = [
+    ...PRIVATE_LAN_IPV4_CIDRS.map((cidr) =>
+      asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+        asn1.create(
+          asn1.Class.CONTEXT_SPECIFIC,
+          7,
+          false,
+          encodeIpv4ConstraintBytes(cidr.network, cidr.mask)
+        ),
+      ])
+    ),
+    ...PRIVATE_LAN_DNS_NAMES.map((dns) =>
+      asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+        asn1.create(asn1.Class.CONTEXT_SPECIFIC, 2, false, dns),
+      ])
+    ),
+  ];
+
+  return asn1.create(asn1.Class.UNIVERSAL, asn1.Type.SEQUENCE, true, [
+    asn1.create(asn1.Class.CONTEXT_SPECIFIC, 0, true, subtrees),
+  ]);
+}
+
+function isIpv4SubtreeWithinPrivateCidrs(ipUint32, maskUint32) {
+  if (maskUint32 === 0) return false;
+  const inv = (~maskUint32) >>> 0;
+  if (((inv + 1) & inv) !== 0) return false;
+  const maskedNet = (ipUint32 & maskUint32) >>> 0;
+  return PRIVATE_LAN_IPV4_CIDRS.some(
+    (cidr) =>
+      ((maskUint32 & cidr.uintMask) >>> 0) === cidr.uintMask &&
+      ((maskedNet & cidr.uintMask) >>> 0) === cidr.uintNet
+  );
+}
+
+function isPrivateDnsSubtree(rawValue) {
+  if (typeof rawValue !== 'string') return false;
+  const val = rawValue.trim().toLowerCase();
+  if (!val) return false;
+  if (val === 'localhost' || val === '.local') return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.local$/.test(val);
+}
+
+export function hasPrivateNameConstraints(caPem) {
+  if (!caPem || typeof caPem !== 'string') return false;
+  try {
+    const x509 = new crypto.X509Certificate(caPem);
+    if (!x509.ca) return false;
+
+    const cert = forge.pki.certificateFromPem(caPem);
+    const ncExt =
+      cert.extensions?.find((ext) => ext.id === '2.5.29.30') ||
+      cert.getExtension({ id: '2.5.29.30' });
+    if (!ncExt || ncExt.critical !== true || ncExt.unsupportedSubtreeRange) {
+      return false;
+    }
+    const permitted = ncExt.permittedSubtrees;
+    if (!Array.isArray(permitted) || permitted.length === 0) {
+      return false;
+    }
+
+    let ipCount = 0;
+    let dnsCount = 0;
+    for (const st of permitted) {
+      if (!st || typeof st !== 'object') return false;
+      if (st.type === 7) {
+        if (typeof st.value !== 'string' || st.value.length !== 8) return false;
+        const ipUint32 = ipv4BytesToUint32(st.value, 0);
+        const maskUint32 = ipv4BytesToUint32(st.value, 4);
+        if (!isIpv4SubtreeWithinPrivateCidrs(ipUint32, maskUint32)) {
+          return false;
+        }
+        ipCount += 1;
+      } else if (st.type === 2) {
+        if (!isPrivateDnsSubtree(st.value)) {
+          return false;
+        }
+        dnsCount += 1;
+      } else {
+        return false;
+      }
+    }
+
+    return ipCount > 0 && dnsCount > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function getCaSummary(caPem, now = new Date()) {
+  const x509 = new crypto.X509Certificate(caPem);
+  const notBeforeDate = new Date(x509.validFrom);
+  const notAfterDate = new Date(x509.validTo);
+  const msRemaining = notAfterDate.getTime() - now.getTime();
+  const daysRemaining = Math.max(0, Math.ceil(msRemaining / (24 * 60 * 60 * 1000)));
+  return {
+    sha256: getCertSha256(caPem).lower,
+    notBefore: notBeforeDate.toISOString(),
+    notAfter: notAfterDate.toISOString(),
+    daysRemaining,
+    hasPrivateNameConstraints: hasPrivateNameConstraints(caPem),
+  };
+}
+
 export function generateRootCa({
   commonName = 'CampusStream Local Root CA',
   organization = 'CampusStream',
-  validityDays = 3650,
+  validityDays = 365,
+  includeNameConstraints = true,
   now = new Date(),
 } = {}) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
@@ -80,11 +211,20 @@ export function generateRootCa({
   ];
   cert.setSubject(attrs);
   cert.setIssuer(attrs);
-  cert.setExtensions([
+  const extensions = [
     { name: 'basicConstraints', cA: true, pathLenConstraint: 0, critical: true },
     { name: 'keyUsage', keyCertSign: true, cRLSign: true, critical: true },
     { name: 'subjectKeyIdentifier' },
-  ]);
+  ];
+  if (includeNameConstraints) {
+    extensions.push({
+      id: '2.5.29.30',
+      name: 'nameConstraints',
+      critical: true,
+      value: buildPrivateNameConstraintsAsn1(),
+    });
+  }
+  cert.setExtensions(extensions);
 
   const forgePrivKey = forge.pki.privateKeyFromPem(privateKey);
   cert.sign(forgePrivKey, forge.md.sha256.create());
@@ -107,7 +247,7 @@ export function generateLanLeafCert({
   caKeyPem,
   caCertPem,
   ips = [],
-  dnsNames = ['localhost'],
+  dnsNames = ['localhost', 'campusstream.local'],
   commonName = 'CampusStream LAN Host',
   organization = 'CampusStream',
   validityDays = 90,
@@ -221,16 +361,17 @@ export function ensureLanCerts(
   ips,
   outDir,
   {
-    dnsNames = ['localhost'],
+    dnsNames = ['localhost', 'campusstream.local'],
     commonName = 'CampusStream LAN Host',
     caCommonName = 'CampusStream Local Root CA',
     organization = 'CampusStream',
-    caValidityDays = 3650,
+    caValidityDays = 365,
     leafValidityDays = 90,
     caRenewBeforeDays = 30,
     leafRenewBeforeDays = 14,
     includeLoopback = true,
     allowDisallowedIps = false,
+    forceRegenerateCa = false,
     now = new Date(),
   } = {}
 ) {
@@ -248,8 +389,11 @@ export function ensureLanCerts(
   let caKeyPem = null;
   let caCertPem = null;
   let caRegenerated = false;
+  let caReplaced = false;
+  let caReplaceReason = null;
+  const hadExistingCaFiles = fs.existsSync(paths.caKey) || fs.existsSync(paths.caCert);
 
-  if (fs.existsSync(paths.caKey) && fs.existsSync(paths.caCert)) {
+  if (!forceRegenerateCa && fs.existsSync(paths.caKey) && fs.existsSync(paths.caCert)) {
     try {
       const existingCaKey = fs.readFileSync(paths.caKey, 'utf8');
       const existingCaCert = fs.readFileSync(paths.caCert, 'utf8');
@@ -277,6 +421,10 @@ export function ensureLanCerts(
     fs.writeFileSync(paths.caCert, caCertPem, 'utf8');
     fs.writeFileSync(paths.caCrt, caCertPem, 'utf8');
     caRegenerated = true;
+    if (hadExistingCaFiles) {
+      caReplaced = true;
+      caReplaceReason = forceRegenerateCa ? 'FORCED_ROTATION' : 'EXPIRED_OR_INVALID';
+    }
   } else if (!fs.existsSync(paths.caCrt)) {
     fs.writeFileSync(paths.caCrt, caCertPem, 'utf8');
   }
@@ -381,9 +529,19 @@ export function ensureLanCerts(
     sanIps,
     sanDns: metadata.sanDns,
     caRegenerated,
+    caReplaced,
+    caReplaceReason,
     leafRegenerated,
+    hasPrivateNameConstraints: hasPrivateNameConstraints(caCertPem),
     paths,
   };
+}
+
+export function rotateCa(ips, outDir, options = {}) {
+  return ensureLanCerts(ips, outDir, {
+    ...options,
+    forceRegenerateCa: true,
+  });
 }
 
 export function getRootCaDownloadPayload(
@@ -424,20 +582,30 @@ export function createRootCaDownloadHandler(getCaPemFn, options = {}) {
 
 export function getCaTrustInstructions({ downloadUrl = '/ca.crt', sha256 = '' } = {}) {
   const fpNote = sha256 ? ` (SHA-256: ${sha256})` : '';
+  const appNote =
+    'Optional for native Windows/Android app users: native apps pin the host TLS certificate SHA-256 directly and do NOT require installing this Root CA.';
+  const scopeNote =
+    'For browser/PWA users only: this Root CA is valid for 365 days and strictly LAN-scoped via RFC 5280 nameConstraints (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, localhost, .local).';
   return {
     downloadUrl,
     sha256,
+    optionalForNativeApps: true,
+    scope: 'private-lan-365d',
+    summary: `${appNote} ${scopeNote}`,
     windows: [
+      `${appNote} ${scopeNote}`,
       `Download the Root CA certificate from ${downloadUrl}${fpNote}.`,
       'Run in elevated PowerShell/CMD: certutil -addstore -f Root campusstream-root-ca.crt',
       'Alternatively double-click campusstream-root-ca.crt -> Install Certificate -> Local Machine -> Trusted Root Certification Authorities.',
     ],
     android: [
+      `${appNote} ${scopeNote}`,
       `Open Chrome on Android and download ${downloadUrl}${fpNote}.`,
       'Open Settings -> Security & privacy -> More security settings -> Encryption & credentials -> Install a certificate -> CA certificate.',
       'Select the downloaded campusstream-root-ca.crt file and confirm trust.',
     ],
     ios: [
+      `${appNote} ${scopeNote}`,
       `Open Safari on iPhone/iPad and download ${downloadUrl}${fpNote}, then tap Allow to download the profile.`,
       'Open Settings -> General -> VPN & Device Management -> Install the CampusStream Local Root CA profile.',
       'Open Settings -> General -> About -> Certificate Trust Settings and toggle ON full trust for CampusStream Local Root CA.',

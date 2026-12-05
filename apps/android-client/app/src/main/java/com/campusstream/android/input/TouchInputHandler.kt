@@ -26,8 +26,17 @@ class TouchInputHandler(
         CTRL(0x1D, 0xA2, false, "Ctrl"),
         ALT(0x38, 0xA4, false, "Alt"),
         SHIFT(0x2A, 0xA0, false, "Shift"),
-        WIN(0x5B, 0x5B, true, "Win"),
+        WIN(0x5B, 0x5B, true, "Win");
+
+        fun toKeySpec(): KeySpec = when (this) {
+            CTRL -> Win32KeyCatalog.CTRL
+            ALT -> Win32KeyCatalog.ALT
+            SHIFT -> Win32KeyCatalog.SHIFT
+            WIN -> Win32KeyCatalog.WIN
+        }
     }
+
+    enum class ModifierState { OFF, ONE_SHOT, LOCKED }
 
     private enum class TwoFingerMode { UNDECIDED, ZOOM_PAN, SCROLL }
 
@@ -49,11 +58,24 @@ class TouchInputHandler(
         }
 
     private val stickyModifiers = LinkedHashSet<StickyModifier>()
+    private val oneShotModifiers = LinkedHashSet<StickyModifier>()
 
     val activeModifiers: Set<StickyModifier>
-        get() = stickyModifiers.toSet()
+        get() = LinkedHashSet<StickyModifier>(stickyModifiers.size + oneShotModifiers.size).apply {
+            addAll(stickyModifiers)
+            addAll(oneShotModifiers)
+        }
 
-    fun isModifierActive(modifier: StickyModifier): Boolean = stickyModifiers.contains(modifier)
+    fun getModifierState(modifier: StickyModifier): ModifierState = when {
+        stickyModifiers.contains(modifier) -> ModifierState.LOCKED
+        oneShotModifiers.contains(modifier) -> ModifierState.ONE_SHOT
+        else -> ModifierState.OFF
+    }
+
+    fun activeModifierKeySpecs(): List<KeySpec> = activeModifiers.map { it.toKeySpec() }
+
+    fun isModifierActive(modifier: StickyModifier): Boolean =
+        stickyModifiers.contains(modifier) || oneShotModifiers.contains(modifier)
 
     fun toggleStickyModifier(modifier: StickyModifier): Boolean {
         val next = !stickyModifiers.contains(modifier)
@@ -62,11 +84,54 @@ class TouchInputHandler(
     }
 
     fun setStickyModifier(modifier: StickyModifier, active: Boolean) {
+        val removedOneShot = oneShotModifiers.remove(modifier)
         val changed = if (active) stickyModifiers.add(modifier) else stickyModifiers.remove(modifier)
         if (changed) {
             onKeyEvent(modifier.scancode, modifier.vk, modifier.extended, active)
-            onModifiersChanged(stickyModifiers.toSet())
+            onModifiersChanged(activeModifiers)
+        } else if (removedOneShot) {
+            onModifiersChanged(activeModifiers)
         }
+    }
+
+    /**
+     * Toggles a modifier in one-shot mode (tap = one-shot auto-release after next key/click).
+     * If already locked or one-shot, tapping turns it OFF.
+     */
+    fun tapOneShotModifier(modifier: StickyModifier): ModifierState {
+        if (stickyModifiers.contains(modifier)) {
+            setStickyModifier(modifier, false)
+            return ModifierState.OFF
+        }
+        if (oneShotModifiers.remove(modifier)) {
+            onModifiersChanged(activeModifiers)
+            return ModifierState.OFF
+        }
+        oneShotModifiers.add(modifier)
+        onModifiersChanged(activeModifiers)
+        return ModifierState.ONE_SHOT
+    }
+
+    /**
+     * Toggles a modifier into/out of locked sticky mode (long-press = locked until released).
+     */
+    fun longPressModifier(modifier: StickyModifier): ModifierState {
+        if (stickyModifiers.contains(modifier)) {
+            setStickyModifier(modifier, false)
+            return ModifierState.OFF
+        }
+        oneShotModifiers.remove(modifier)
+        stickyModifiers.add(modifier)
+        onKeyEvent(modifier.scancode, modifier.vk, modifier.extended, true)
+        onModifiersChanged(activeModifiers)
+        return ModifierState.LOCKED
+    }
+
+    fun consumeOneShotModifiers(): Boolean {
+        if (oneShotModifiers.isEmpty()) return false
+        oneShotModifiers.clear()
+        onModifiersChanged(activeModifiers)
+        return true
     }
 
     fun reassertStickyModifiers() {
@@ -76,7 +141,12 @@ class TouchInputHandler(
     }
 
     fun clearStickyModifiers() {
-        if (stickyModifiers.isEmpty()) return
+        val hadOneShot = oneShotModifiers.isNotEmpty()
+        oneShotModifiers.clear()
+        if (stickyModifiers.isEmpty()) {
+            if (hadOneShot) onModifiersChanged(emptySet())
+            return
+        }
         val snapshot = stickyModifiers.toList().asReversed()
         stickyModifiers.clear()
         for (mod in snapshot) {
@@ -87,25 +157,72 @@ class TouchInputHandler(
 
     fun tapKeyRespectingModifiers(scancode: Int, vk: Int, extended: Boolean) {
         val matchingMod = StickyModifier.entries.firstOrNull { it.scancode == scancode && it.extended == extended }
-        if (matchingMod != null && stickyModifiers.contains(matchingMod)) {
-            setStickyModifier(matchingMod, false)
-            return
+        if (matchingMod != null) {
+            if (stickyModifiers.contains(matchingMod)) {
+                setStickyModifier(matchingMod, false)
+                return
+            }
+            if (oneShotModifiers.contains(matchingMod)) {
+                tapOneShotModifier(matchingMod)
+                return
+            }
+        }
+        val oneShots = oneShotModifiers.toList()
+        for (mod in oneShots) {
+            onKeyEvent(mod.scancode, mod.vk, mod.extended, true)
         }
         onKeyEvent(scancode, vk, extended, true)
         onKeyEvent(scancode, vk, extended, false)
+        for (mod in oneShots.asReversed()) {
+            onKeyEvent(mod.scancode, mod.vk, mod.extended, false)
+        }
+        if (oneShots.isNotEmpty()) {
+            oneShotModifiers.clear()
+            onModifiersChanged(activeModifiers)
+        }
     }
 
     fun sendKeyComboRespectingModifiers(keys: List<Triple<Int, Int, Boolean>>) {
-        val pressedLocally = ArrayList<Triple<Int, Int, Boolean>>(keys.size)
+        val extraOneShots = oneShotModifiers.filter { mod ->
+            keys.none { k -> k.first == mod.scancode && k.third == mod.extended }
+        }
+        val pressedLocally = ArrayList<Triple<Int, Int, Boolean>>(extraOneShots.size + keys.size)
+        for (mod in extraOneShots) {
+            val tuple = Triple(mod.scancode, mod.vk, mod.extended)
+            onKeyEvent(tuple.first, tuple.second, tuple.third, true)
+            pressedLocally.add(tuple)
+        }
         for (k in keys) {
-            val heldBySticky = stickyModifiers.any { it.scancode == k.first && it.extended == k.third }
-            if (!heldBySticky) {
+            val heldByLocked = stickyModifiers.any { it.scancode == k.first && it.extended == k.third }
+            if (!heldByLocked) {
                 onKeyEvent(k.first, k.second, k.third, true)
                 pressedLocally.add(k)
             }
         }
         for (k in pressedLocally.asReversed()) {
             onKeyEvent(k.first, k.second, k.third, false)
+        }
+        if (oneShotModifiers.isNotEmpty()) {
+            oneShotModifiers.clear()
+            onModifiersChanged(activeModifiers)
+        }
+    }
+
+    private fun withOneShotModifiersForMouse(block: () -> Unit) {
+        val oneShots = oneShotModifiers.toList()
+        for (mod in oneShots) {
+            onKeyEvent(mod.scancode, mod.vk, mod.extended, true)
+        }
+        try {
+            block()
+        } finally {
+            for (mod in oneShots.asReversed()) {
+                onKeyEvent(mod.scancode, mod.vk, mod.extended, false)
+            }
+            if (oneShots.isNotEmpty()) {
+                oneShotModifiers.clear()
+                onModifiersChanged(activeModifiers)
+            }
         }
     }
 
@@ -444,33 +561,41 @@ class TouchInputHandler(
                     val isLong = dt >= ViewConfiguration.getLongPressTimeout()
                     when (mode) {
                         Mode.VIRTUAL_MOUSE -> {
-                            if (isLong) {
-                                onMouseAbs(cursorXNorm, cursorYNorm, 2, 0)
-                                onMouseAbs(cursorXNorm, cursorYNorm, activeButtons and 2.inv(), 0)
-                                onCursorClick(true)
-                            } else if (dragLocked) {
-                                dragLocked = false
-                                onMouseAbs(cursorXNorm, cursorYNorm, activeButtons, 0)
-                                onCursorChanged(cursorXNorm, cursorYNorm, virtualLeftPressed)
-                                onCursorClick(false)
-                            } else {
-                                onMouseAbs(cursorXNorm, cursorYNorm, activeButtons or 1, 0)
-                                onMouseAbs(cursorXNorm, cursorYNorm, activeButtons, 0)
-                                onCursorClick(false)
+                            withOneShotModifiersForMouse {
+                                if (isLong) {
+                                    onMouseAbs(cursorXNorm, cursorYNorm, 2, 0)
+                                    onMouseAbs(cursorXNorm, cursorYNorm, activeButtons and 2.inv(), 0)
+                                    onCursorClick(true)
+                                } else if (dragLocked) {
+                                    dragLocked = false
+                                    onMouseAbs(cursorXNorm, cursorYNorm, activeButtons, 0)
+                                    onCursorChanged(cursorXNorm, cursorYNorm, virtualLeftPressed)
+                                    onCursorClick(false)
+                                } else {
+                                    onMouseAbs(cursorXNorm, cursorYNorm, activeButtons or 1, 0)
+                                    onMouseAbs(cursorXNorm, cursorYNorm, activeButtons, 0)
+                                    onCursorClick(false)
+                                }
                             }
                         }
 
                         Mode.DIRECT -> {
                             val (xn, yn) = viewport.mapViewToNorm(ev.x, ev.y)
+                            cursorXNorm = xn
+                            cursorYNorm = yn
                             val btn = if (isLong) 2 else 1
-                            onMouseAbs(xn, yn, btn, 0)
-                            onMouseAbs(xn, yn, 0, 0)
+                            withOneShotModifiersForMouse {
+                                onMouseAbs(xn, yn, btn, 0)
+                                onMouseAbs(xn, yn, 0, 0)
+                            }
                         }
 
                         Mode.TRACKPAD -> {
                             val btn = if (isLong) 2 else 1
-                            onMouseRel(0, 0, btn, 0)
-                            onMouseRel(0, 0, 0, 0)
+                            withOneShotModifiersForMouse {
+                                onMouseRel(0, 0, btn, 0)
+                                onMouseRel(0, 0, 0, 0)
+                            }
                         }
                     }
                 }

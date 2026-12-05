@@ -132,4 +132,21 @@ class ViewportTransformTest {
         assertTrue("Expected vx inside viewport, got $vx", vx in 0f..1920f)
         assertTrue("Expected vy inside viewport, got $vy", vy in 0f..1080f)
     }
+
+    @Test
+    fun imeBottomOverlapPansObscuredCursorAndRestoresCleanly() {
+        val vp = ViewportTransform()
+        vp.setViewSize(2400, 1080)
+        vp.setVideoSize(1920, 1080)
+
+        // Cursor near bottom (yNorm = 0.90 -> vy = 972px); IME + accessory covers bottom 560px
+        assertTrue(vp.setImeBottomOverlap(560f, focusYNorm = 0.90f, marginPx = 36f))
+        assertTrue(vp.panY < 0f)
+        val (_, shiftedVy) = vp.mapNormToView(0.5f, 0.90f)
+        assertTrue("Expected cursor lifted above IME (<= 520), got $shiftedVy", shiftedVy <= 520f)
+
+        // Close IME -> smoothly restores panY back to 0
+        assertTrue(vp.setImeBottomOverlap(0f))
+        assertEquals(0f, vp.panY, 0.01f)
+    }
 }

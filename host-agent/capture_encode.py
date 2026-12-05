@@ -18,10 +18,24 @@ from typing import Any, Callable
 from clock import qpc_us, sleep_until_us
 from display_win32 import get_display_by_id
 from ffmpeg_setup import require_ffmpeg_paths
-from input_win32 import ERROR_ACCESS_DENIED, get_input_desktop_name, is_pid_elevated
+from input_win32 import (
+    ERROR_ACCESS_DENIED,
+    INPUT,
+    INPUT_MOUSE,
+    MOUSEEVENTF_MOVE,
+    MOUSEINPUT,
+    _INPUT_UNION,
+    _default_send_input,
+    get_input_desktop_name,
+    is_pid_elevated,
+)
 from nal_parser import AccessUnitCleaner, NutStreamReader, ParsedAccessUnit
 from presets import StreamPreset, resolve_preset
 from test_pattern import TestPatternRing
+
+ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002
+ES_CONTINUOUS = 0x80000000
 
 _SECURE_DESKTOP_RE = re.compile(
     r"887a0026|DXGI_ERROR_ACCESS_LOST|AcquireNextFrame failed|Desktop duplication access denied"
@@ -509,12 +523,20 @@ class VideoCaptureEngine:
         ffmpeg_exe: Path | str | None = None,
         display_resolver: Callable[[str | None], dict[str, Any]] | None = None,
         desktop_probe_fn: Callable[[], tuple[str | None, int]] | None = None,
+        display_wake_fn: Callable[[], dict[str, Any]] | None = None,
+        first_frame_timeout_s: float = 4.0,
+        wake_retry_timeout_s: float = 2.0,
+        wake_retry_interval_s: float = 0.5,
     ) -> None:
         self._on_frame = on_frame
         self._on_status = on_status
         self._ffmpeg_exe = Path(ffmpeg_exe) if ffmpeg_exe else require_ffmpeg_paths()["ffmpeg"]
         self._display_resolver = display_resolver or get_display_by_id
         self._desktop_probe_fn = desktop_probe_fn or get_input_desktop_name
+        self._display_wake_fn = display_wake_fn or self._default_wake_display
+        self._first_frame_timeout_s = max(0.05, float(first_frame_timeout_s))
+        self._wake_retry_timeout_s = max(0.05, float(wake_retry_timeout_s))
+        self._wake_retry_interval_s = max(0.02, float(wake_retry_interval_s))
 
         self._lock = threading.RLock()
         self._swap_op_lock = threading.Lock()
@@ -542,6 +564,12 @@ class VideoCaptureEngine:
         self._pattern_rings: dict[tuple[int, int], TestPatternRing] = {}
 
         self._secure_desktop_active: bool = False
+        self._waiting_for_display_wake: bool = False
+        self._display_wake_attempts: int = 0
+        self._next_display_wake_mono: float = 0.0
+        self._last_nudge_wake_mono: float = 0.0
+        self._wake_nudge_event = threading.Event()
+        self._exec_state_thread_ids: set[int] = set()
         self._monitor_thread: threading.Thread | None = None
         self._monitor_stop = threading.Event()
         self._self_elevated, _, _ = is_pid_elevated(os.getpid())
@@ -550,6 +578,11 @@ class VideoCaptureEngine:
     def is_streaming(self) -> bool:
         with self._lock:
             return self._streaming
+
+    @property
+    def is_waiting_for_display_wake(self) -> bool:
+        with self._lock:
+            return self._streaming and self._waiting_for_display_wake
 
     @property
     def active_preset(self) -> StreamPreset | None:
@@ -566,6 +599,101 @@ class VideoCaptureEngine:
             self._on_status(event_type, detail)
         except Exception:
             pass
+
+    def _default_wake_display(self) -> dict[str, Any]:
+        """Wake sleeping DPMS displays and prompt DWM composition for live ddagrab."""
+        if sys.platform != "win32" or self._source != "ddagrab":
+            return {"ok": False, "skipped": True}
+        prev_state = 0
+        sent = 0
+        send_err = 0
+        invalidated = False
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+            kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+            prev_state = int(
+                kernel32.SetThreadExecutionState(
+                    ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                )
+            )
+            with self._lock:
+                self._exec_state_thread_ids.add(threading.get_ident())
+        except Exception:
+            pass
+        try:
+            inp = INPUT(
+                type=INPUT_MOUSE,
+                DUMMYUNIONNAME=_INPUT_UNION(
+                    mi=MOUSEINPUT(
+                        dx=0,
+                        dy=0,
+                        mouseData=0,
+                        dwFlags=MOUSEEVENTF_MOVE,
+                        time=0,
+                        dwExtraInfo=0,
+                    )
+                ),
+            )
+            sent, send_err = _default_send_input([inp])
+        except Exception:
+            pass
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.InvalidateRect.argtypes = [
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.RECT),
+                wintypes.BOOL,
+            ]
+            user32.InvalidateRect.restype = wintypes.BOOL
+            invalidated = bool(user32.InvalidateRect(None, None, False))
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "prevExecState": prev_state,
+            "sendInputSent": int(sent),
+            "sendInputErr": int(send_err),
+            "invalidated": invalidated,
+        }
+
+    def _restore_execution_state_for_current_thread(self) -> None:
+        if sys.platform != "win32":
+            return
+        tid = threading.get_ident()
+        with self._lock:
+            if tid not in self._exec_state_thread_ids:
+                return
+            self._exec_state_thread_ids.discard(tid)
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+            kernel32.SetThreadExecutionState.restype = wintypes.DWORD
+            kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+        except Exception:
+            pass
+
+    def _safe_wake_display(self) -> dict[str, Any] | None:
+        if self._source != "ddagrab":
+            return None
+        try:
+            return self._display_wake_fn()
+        except Exception:
+            return None
+
+    def nudge_display_wake(self) -> dict[str, Any]:
+        """Nudge display wake immediately when waiting on a sleeping/static monitor."""
+        with self._lock:
+            if self._source != "ddagrab" or not self._streaming or self._stopping:
+                return {"ok": False, "skipped": True}
+            now = time.monotonic()
+            if now - self._last_nudge_wake_mono < 0.25:
+                self._wake_nudge_event.set()
+                return {"ok": True, "debounced": True}
+            self._last_nudge_wake_mono = now
+        res = self._safe_wake_display()
+        self._wake_nudge_event.set()
+        return {"ok": True, "wake": res}
 
     def _get_or_build_pattern_ring(self, width: int, height: int) -> TestPatternRing:
         key = (width, height)
@@ -633,6 +761,8 @@ class VideoCaptureEngine:
         with self._lock:
             if worker is not self._active_worker:
                 return
+            self._waiting_for_display_wake = False
+            self._display_wake_attempts = 0
             preset = worker.preset
             codec = wire_codec_name("libx264" if worker.use_cpu else preset.codec)
             seq = self._seq
@@ -706,7 +836,9 @@ class VideoCaptureEngine:
             if worker is self._active_worker:
                 self._active_worker = None
             self._streaming = False
+            self._waiting_for_display_wake = False
             self._monitor_stop.set()
+            self._wake_nudge_event.set()
         self._emit_status(
             "CAPTURE_ERROR",
             {
@@ -727,6 +859,7 @@ class VideoCaptureEngine:
             if self._secure_desktop_active:
                 return
             self._secure_desktop_active = True
+            self._waiting_for_display_wake = False
             old = self._active_worker
             self._active_worker = None
         if old is not None:
@@ -744,32 +877,88 @@ class VideoCaptureEngine:
         )
 
     def _monitor_loop(self) -> None:
-        while not self._monitor_stop.wait(0.25):
-            with self._lock:
-                if not self._streaming or self._stopping:
-                    return
-                source = self._source
-                sec_active = self._secure_desktop_active
-                active = self._active_worker
-                preset = self._preset
-
-            if source != "ddagrab":
-                continue
-
-            if sec_active:
-                in_desk, err = self._desktop_probe_fn()
-                if err == 0 and in_desk is not None and in_desk.lower() == "default":
-                    if self._monitor_stop.wait(0.35):
+        try:
+            while True:
+                with self._lock:
+                    wake_mode = self._waiting_for_display_wake and not self._secure_desktop_active
+                if wake_mode:
+                    self._wake_nudge_event.wait(0.25)
+                    if self._monitor_stop.is_set():
                         return
+                else:
+                    if self._monitor_stop.wait(0.25):
+                        return
+
+                with self._lock:
+                    if not self._streaming or self._stopping:
+                        return
+                    source = self._source
+                    sec_active = self._secure_desktop_active
+                    wake_active = self._waiting_for_display_wake
+                    next_wake_mono = self._next_display_wake_mono
+                    active = self._active_worker
+                    preset = self._preset
+
+                if source != "ddagrab":
+                    continue
+
+                if sec_active:
                     in_desk, err = self._desktop_probe_fn()
-                    if err != 0 or in_desk is None or in_desk.lower() != "default":
+                    if err == 0 and in_desk is not None and in_desk.lower() == "default":
+                        if self._monitor_stop.wait(0.35):
+                            return
+                        in_desk, err = self._desktop_probe_fn()
+                        if err != 0 or in_desk is None or in_desk.lower() != "default":
+                            continue
+                        if self._swap_op_lock.acquire(timeout=0.1):
+                            try:
+                                with self._lock:
+                                    if not self._streaming or self._stopping or not self._secure_desktop_active:
+                                        continue
+                                    self._secure_desktop_active = False
+                                    target_preset = self._preset
+                                    use_cpu = self._use_cpu_active
+                                if target_preset is not None:
+                                    try:
+                                        self._start_active_worker(
+                                            target_preset,
+                                            use_cpu=use_cpu,
+                                            wait_first_frame_s=3.0,
+                                            is_recovery=True,
+                                        )
+                                    except Exception as exc:
+                                        with self._lock:
+                                            still_active = self._streaming and not self._stopping
+                                        if still_active:
+                                            self._enter_secure_desktop(reason=str(exc))
+                                    else:
+                                        with self._lock:
+                                            recovered = (
+                                                self._streaming
+                                                and not self._stopping
+                                                and not self._secure_desktop_active
+                                            )
+                                        if recovered:
+                                            self._emit_status("SECURE_DESKTOP_CLEARED", {"inputDesktop": in_desk})
+                            finally:
+                                self._swap_op_lock.release()
+                    continue
+
+                if wake_active and active is None:
+                    nudged = self._wake_nudge_event.is_set()
+                    if not nudged and time.monotonic() < next_wake_mono:
                         continue
+                    self._wake_nudge_event.clear()
                     if self._swap_op_lock.acquire(timeout=0.1):
                         try:
                             with self._lock:
-                                if not self._streaming or self._stopping or not self._secure_desktop_active:
+                                if (
+                                    not self._streaming
+                                    or self._stopping
+                                    or self._secure_desktop_active
+                                    or not self._waiting_for_display_wake
+                                ):
                                     continue
-                                self._secure_desktop_active = False
                                 target_preset = self._preset
                                 use_cpu = self._use_cpu_active
                             if target_preset is not None:
@@ -777,34 +966,24 @@ class VideoCaptureEngine:
                                     self._start_active_worker(
                                         target_preset,
                                         use_cpu=use_cpu,
-                                        wait_first_frame_s=3.0,
-                                        is_recovery=True,
+                                        wait_first_frame_s=self._wake_retry_timeout_s,
+                                        from_wake_loop=True,
                                     )
-                                except Exception as exc:
-                                    with self._lock:
-                                        still_active = self._streaming and not self._stopping
-                                    if still_active:
-                                        self._enter_secure_desktop(reason=str(exc))
-                                else:
-                                    with self._lock:
-                                        recovered = (
-                                            self._streaming
-                                            and not self._stopping
-                                            and not self._secure_desktop_active
-                                        )
-                                    if recovered:
-                                        self._emit_status("SECURE_DESKTOP_CLEARED", {"inputDesktop": in_desk})
+                                except Exception:
+                                    pass
                         finally:
                             self._swap_op_lock.release()
-                continue
+                    continue
 
-            # Signal 3: frame stall > 1500ms + denied/non-default input desktop
-            if active is not None and (time.monotonic() - active.last_frame_mono) > 1.5:
-                in_desk, err = self._desktop_probe_fn()
-                if err == ERROR_ACCESS_DENIED or (in_desk is not None and in_desk.lower() != "default"):
-                    self._enter_secure_desktop(reason="frame_stall_with_non_default_desktop")
-            elif active is None and preset is not None and not sec_active:
-                pass
+                # Signal 3: frame stall > 1500ms + denied/non-default input desktop
+                if active is not None and (time.monotonic() - active.last_frame_mono) > 1.5:
+                    in_desk, err = self._desktop_probe_fn()
+                    if err == ERROR_ACCESS_DENIED or (in_desk is not None and in_desk.lower() != "default"):
+                        self._enter_secure_desktop(reason="frame_stall_with_non_default_desktop")
+                elif active is None and preset is not None and not sec_active:
+                    pass
+        finally:
+            self._restore_execution_state_for_current_thread()
 
     def _start_active_worker(
         self,
@@ -813,6 +992,7 @@ class VideoCaptureEngine:
         use_cpu: bool,
         wait_first_frame_s: float = 3.0,
         is_recovery: bool = False,
+        from_wake_loop: bool = False,
     ) -> None:
         cur_preset = preset
         cur_use_cpu = use_cpu
@@ -831,6 +1011,9 @@ class VideoCaptureEngine:
                 if old_w is not None:
                     old_w.stop()
 
+                if self._source == "ddagrab":
+                    self._safe_wake_display()
+
                 w = self._spawn_worker(cur_preset, use_cpu=cur_use_cpu, use_scale_cuda=scale_cuda)
                 with self._lock:
                     if self._stopping or not self._streaming:
@@ -842,10 +1025,32 @@ class VideoCaptureEngine:
                     w.stop()
                     return
 
-                w.ready_or_exit_event.wait(wait_first_frame_s)
+                if self._source == "ddagrab":
+                    slice1 = min(1.5, max(0.05, float(wait_first_frame_s) * 0.5))
+                    w.ready_or_exit_event.wait(slice1)
+                    if not w.first_keyframe_event.is_set() and not w.exited_event.is_set():
+                        with self._lock:
+                            still_ok = (
+                                not self._stopping
+                                and self._streaming
+                                and not self._secure_desktop_active
+                                and self._active_worker is w
+                            )
+                        if still_ok:
+                            self._safe_wake_display()
+                        rem = max(0.0, float(wait_first_frame_s) - slice1)
+                        if rem > 0.0:
+                            w.ready_or_exit_event.wait(rem)
+                else:
+                    w.ready_or_exit_event.wait(wait_first_frame_s)
+
                 if w.first_keyframe_event.is_set():
+                    with self._lock:
+                        self._waiting_for_display_wake = False
+                        self._display_wake_attempts = 0
                     return
 
+                proc_rc = w.proc.poll()
                 with self._lock:
                     displaced = self._active_worker is not None and self._active_worker is not w
                     if self._active_worker is w:
@@ -903,7 +1108,41 @@ class VideoCaptureEngine:
                         reason=err_text.splitlines()[-1] if err_text else "ddagrab_access_denied"
                     )
                     return
-                if not cur_use_cpu and self._encoder_mode == "auto":
+
+                is_clean_ddagrab_timeout = (
+                    self._source == "ddagrab"
+                    and proc_rc is None
+                    and not _NVENC_ERR_RE.search(err_text)
+                    and not _SCALE_CUDA_ERR_RE.search(err_text)
+                )
+                if is_clean_ddagrab_timeout:
+                    self._safe_wake_display()
+                    with self._lock:
+                        self._waiting_for_display_wake = True
+                        self._display_wake_attempts += 1
+                        wake_attempt = self._display_wake_attempts
+                        self._next_display_wake_mono = time.monotonic() + self._wake_retry_interval_s
+                    self._emit_status(
+                        "DISPLAY_WAKING",
+                        {
+                            "attempt": wake_attempt,
+                            "source": self._source,
+                            "encoderMode": self.active_encoder_mode,
+                            "fromWakeLoop": from_wake_loop,
+                            "reason": err_text[-200:] if err_text else "display_dpms_or_static_timeout",
+                        },
+                    )
+                    return
+
+                if (
+                    not cur_use_cpu
+                    and self._encoder_mode == "auto"
+                    and (
+                        _NVENC_ERR_RE.search(err_text)
+                        or proc_rc not in (0, None)
+                        or self._source != "ddagrab"
+                    )
+                ):
                     if self._source == "ddagrab" and self._use_scale_cuda and _SCALE_CUDA_ERR_RE.search(err_text):
                         with self._lock:
                             self._use_scale_cuda = False
@@ -921,15 +1160,49 @@ class VideoCaptureEngine:
                         },
                     )
                     continue
+
                 detail_msg = err_text[-400:] if err_text else "Capture worker failed to emit initial keyframe"
                 self._emit_status("CAPTURE_ERROR", {"reason": detail_msg})
                 with self._lock:
                     self._streaming = False
+                    self._waiting_for_display_wake = False
                     self._monitor_stop.set()
+                    self._wake_nudge_event.set()
                 raise RuntimeError(f"Capture worker failed to start: {detail_msg}")
         finally:
             with self._lock:
                 self._startup_in_progress = False
+
+    def _resolve_ddagrab_display(self, display_id: str | None) -> dict[str, Any]:
+        target_id = display_id
+        last_exc: Exception | None = None
+        max_attempts = 4
+        for attempt in range(max_attempts):
+            try:
+                disp = self._display_resolver(target_id)
+                rect = disp.get("rect") if isinstance(disp, dict) else None
+                if not rect or int(rect.get("width", 0)) <= 0 or int(rect.get("height", 0)) <= 0:
+                    raise RuntimeError("Active display reported zero dimensions")
+                return disp
+            except KeyError as exc:
+                last_exc = exc
+                if target_id is not None:
+                    target_id = None
+                    try:
+                        disp = self._display_resolver(None)
+                        rect = disp.get("rect") if isinstance(disp, dict) else None
+                        if not rect or int(rect.get("width", 0)) <= 0 or int(rect.get("height", 0)) <= 0:
+                            raise RuntimeError("Active primary display reported zero dimensions")
+                        return disp
+                    except RuntimeError as exc2:
+                        last_exc = exc2
+            except RuntimeError as exc:
+                last_exc = exc
+            if attempt + 1 < max_attempts:
+                self._safe_wake_display()
+                time.sleep(0.35)
+        assert last_exc is not None
+        raise last_exc
 
     def start_stream(
         self,
@@ -957,11 +1230,14 @@ class VideoCaptureEngine:
         if mode not in ("auto", "nvenc", "cpu"):
             raise ValueError(f"Unsupported encoderMode '{encoder_mode}'")
 
+        with self._lock:
+            self._source = src
+
         disp_rect: dict[str, int] | None = None
         output_idx = 0
         resolved_disp_id = display_id
         if src == "ddagrab":
-            disp = self._display_resolver(display_id)
+            disp = self._resolve_ddagrab_display(display_id)
             resolved_disp_id = disp["id"]
             disp_rect = disp["rect"]
             output_idx = int(disp.get("ddagrabOutputIdx") or 0)
@@ -1016,6 +1292,10 @@ class VideoCaptureEngine:
                 self._use_scale_cuda = True
                 self._preset = preset
                 self._secure_desktop_active = False
+                self._waiting_for_display_wake = False
+                self._display_wake_attempts = 0
+                self._next_display_wake_mono = 0.0
+                self._wake_nudge_event.clear()
 
                 self._monitor_stop.clear()
                 self._monitor_thread = threading.Thread(
@@ -1025,7 +1305,11 @@ class VideoCaptureEngine:
                 )
                 self._monitor_thread.start()
 
-            self._start_active_worker(preset, use_cpu=self._use_cpu_active, wait_first_frame_s=4.0)
+            self._start_active_worker(
+                preset,
+                use_cpu=self._use_cpu_active,
+                wait_first_frame_s=self._first_frame_timeout_s,
+            )
             active_preset = self.active_preset or preset
             return {
                 "ok": True,
@@ -1034,6 +1318,7 @@ class VideoCaptureEngine:
                 "encoderMode": self.active_encoder_mode,
                 "preset": active_preset.to_dict(),
                 "secureDesktopActive": self._secure_desktop_active,
+                "displayWaking": self._waiting_for_display_wake,
             }
 
     def set_preset(
@@ -1116,6 +1401,21 @@ class VideoCaptureEngine:
                     "preset": target.to_dict(),
                     "swapLatencyMs": 0.0,
                 }
+            if self._waiting_for_display_wake:
+                if self._use_cpu_active and target.codec != "libx264":
+                    target = replace(target, codec="libx264")
+                self._preset = target
+                waiting_wake = True
+            else:
+                waiting_wake = False
+        if waiting_wake:
+            self.nudge_display_wake()
+            return {
+                "ok": True,
+                "displayWaking": True,
+                "preset": target.to_dict(),
+                "swapLatencyMs": 0.0,
+            }
         return self._perform_overlapped_swap(target)
 
     def request_idr(self) -> dict[str, Any]:
@@ -1129,7 +1429,20 @@ class VideoCaptureEngine:
                     "error": "SECURE_DESKTOP_ACTIVE",
                     "preset": self._preset.to_dict(),
                 }
-            target = self._preset
+            if self._waiting_for_display_wake:
+                target = self._preset
+                waiting_wake = True
+            else:
+                target = self._preset
+                waiting_wake = False
+        if waiting_wake:
+            self.nudge_display_wake()
+            return {
+                "ok": False,
+                "displayWaking": True,
+                "error": "DISPLAY_WAKING",
+                "preset": target.to_dict(),
+            }
         return self._perform_overlapped_swap(target)
 
     def _perform_overlapped_swap(self, target_preset: StreamPreset, wait_s: float = 2.5) -> dict[str, Any]:
@@ -1377,6 +1690,8 @@ class VideoCaptureEngine:
             self._stopping = True
             self._streaming = False
             self._secure_desktop_active = False
+            self._waiting_for_display_wake = False
+            self._display_wake_attempts = 0
             active = self._active_worker
             self._active_worker = None
             inflight = list(self._inflight_candidates)
@@ -1386,14 +1701,17 @@ class VideoCaptureEngine:
             mon = self._monitor_thread
             self._monitor_thread = None
             self._monitor_stop.set()
+            self._wake_nudge_event.set()
             stopping_items = list(self._stopping_workers.items())
+
+        self._restore_execution_state_for_current_thread()
 
         for ev in swap_events:
             ev.set()
 
         all_workers: list[_EncoderWorker] = []
         seen_ids: set[int] = set()
-        for w in [*inflight, *( [active] if active is not None else [] ), *pending_displaced]:
+        for w in [*inflight, *([active] if active is not None else []), *pending_displaced]:
             if w is not None and id(w) not in seen_ids:
                 seen_ids.add(id(w))
                 all_workers.append(w)
@@ -1422,4 +1740,6 @@ class VideoCaptureEngine:
                 w.stop()
         if mon is not None and mon.is_alive() and threading.current_thread() is not mon:
             mon.join(timeout=1.0)
+        with self._lock:
+            self._exec_state_thread_ids.clear()
         return {"ok": True}

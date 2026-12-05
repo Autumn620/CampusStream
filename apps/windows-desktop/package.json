@@ -1,13 +1,13 @@
 {
   "name": "campusstream-desktop",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "private": true,
   "description": "CampusStream unified Windows desktop application (Host + Client)",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
     "smoke": "electron . --smoke-test",
-    "build": "electron-builder --win dir --config.win.signAndEditExecutable=false"
+    "build": "electron-builder --win --config.win.signAndEditExecutable=false"
   },
   "devDependencies": {
     "electron": "^35.0.0",
@@ -29,9 +29,19 @@
     ],
     "win": {
       "target": [
-        "dir"
+        "nsis",
+        "zip"
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "artifactName": "CampusStream-${version}-win-${arch}-portable.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "include": "build/installer.nsh",
+      "artifactName": "CampusStream-Setup-${version}.${ext}"
     },
     "extraResources": [
       {
@@ -54,7 +64,15 @@
         "filter": [
           "**/*",
           "!**/__pycache__/**",
-          "!**/*.pyc"
+          "!**/*.pyc",
+          "!campus_host_agent.spec"
+        ]
+      },
+      {
+        "from": "../../dist/host-agent-bin",
+        "to": "core/host-agent-bin",
+        "filter": [
+          "**/*"
         ]
       },
       {
@@ -88,6 +106,10 @@
         ]
       },
       {
+        "from": "../../vendor/ffmpeg/LICENSE",
+        "to": "core/vendor/ffmpeg/LICENSE"
+      },
+      {
         "from": "../../node_modules/node-forge",
         "to": "core/node_modules/node-forge"
       },
@@ -118,6 +140,14 @@
       {
         "from": "../../uv.lock",
         "to": "core/uv.lock"
+      },
+      {
+        "from": "../../LICENSE",
+        "to": "core/LICENSE"
+      },
+      {
+        "from": "../../THIRD_PARTY_NOTICES.md",
+        "to": "core/THIRD_PARTY_NOTICES.md"
       }
     ]
   }

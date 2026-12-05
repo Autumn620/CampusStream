@@ -7,15 +7,18 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createHostDaemon } from '../../transport/host_daemon.js';
 import { BenchmarkMediaClient, httpsRequestJson } from '../../benchmarks/lib/client_harness.js';
-import { ipInCidr } from '../../network/index.js';
+import { getCaSummary, hasPrivateNameConstraints, ipInCidr } from '../../network/index.js';
 
 const execFileAsync = promisify(execFile);
 
-async function countFfmpegProcesses() {
+async function countFfmpegProcesses(agentPid = null) {
   try {
+    const cmd = agentPid
+      ? `$p = Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' AND ParentProcessId=${Number(agentPid)}" -ErrorAction SilentlyContinue; ($p | Measure-Object).Count`
+      : '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count';
     const { stdout } = await execFileAsync(
       'powershell',
-      ['-NoProfile', '-Command', '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count'],
+      ['-NoProfile', '-Command', cmd],
       { windowsHide: true, timeout: 4000 }
     );
     return Number(stdout.trim()) || 0;
@@ -41,8 +44,10 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
     });
 
     let client = null;
+    let agentPid = null;
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       assert.equal(info.ready, true);
       assert.ok(info.httpsPort > 0);
       assert.ok(info.udpPort > 0);
@@ -63,6 +68,10 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       assert.equal(caRes.statusCode, 200);
       assert.ok(caRes.raw.toString('utf8').includes('BEGIN CERTIFICATE'));
       const caPem = caRes.raw.toString('utf8');
+      assert.equal(hasPrivateNameConstraints(caPem), true);
+      const caSummary = getCaSummary(caPem);
+      assert.equal(caSummary.hasPrivateNameConstraints, true);
+      assert.ok(caSummary.daysRemaining >= 364 && caSummary.daysRemaining <= 366);
 
       const statusRes = await httpsRequestJson({
         host: '127.0.0.1',
@@ -72,6 +81,7 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       });
       assert.equal(statusRes.statusCode, 200);
       assert.equal(statusRes.json.ok, true);
+      assert.equal('hostAgentLaunchMode' in statusRes.json, true);
       assert.equal(statusRes.json.transport.ipUnicastIf, 31);
       assert.equal(JSON.stringify(statusRes.json).includes('778899'), false); // PIN never leaked on /api/status
 
@@ -195,7 +205,7 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 
@@ -216,8 +226,10 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
     });
 
     let client = null;
+    let agentPid = null;
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       assert.ok(info.agentPid);
 
       client = new BenchmarkMediaClient({
@@ -248,7 +260,7 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 
@@ -268,8 +280,10 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
 
     let c1 = null;
     let c2 = null;
+    let agentPid = null;
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       c1 = new BenchmarkMediaClient({
         host: '127.0.0.1',
         httpsPort: info.httpsPort,
@@ -322,7 +336,7 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 
@@ -345,8 +359,10 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
     });
 
     let client = null;
+    let agentPid = null;
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       assert.equal(typeof info.isAdminElevated, 'boolean');
 
       const caRes = await httpsRequestJson({
@@ -403,7 +419,7 @@ describe('transport/host_daemon integration (M1+M2+M3 full stack)', () => {
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 });

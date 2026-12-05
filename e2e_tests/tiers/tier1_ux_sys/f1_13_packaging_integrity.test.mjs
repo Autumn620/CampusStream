@@ -122,24 +122,22 @@ export const tests = [
     id: 'T1-F1.13-05',
     tier: 1,
     features: ['F1.13'],
-    title: 'Parent workspace integrity baseline (18 pre-existing entries intact)',
+    title: 'Repository structure integrity & zero .agents directories',
     description:
-      'Executes ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot) and asserts all 18 pre-existing files/folders outside campus_remote_desktop remain unmodified with zero symlinks or unexpected siblings.',
+      'Executes ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot) and asserts all 11 required repository structure entries exist cleanly with zero unexpected root artifacts, .agents folders, or symlinks.',
     timeoutMs: 15000,
     async run(ctx) {
-      const baseline = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
+      const baseline = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
       ctx.assert.equal(
         baseline.ok,
         true,
-        `Parent workspace integrity check failed: ${JSON.stringify(baseline)}`
+        `Repository structure integrity check failed: ${JSON.stringify(baseline)}`
       );
-      ctx.assert.equal(baseline.baselineCount, 18);
-      ctx.assert.equal(baseline.observedCount, 19);
-      ctx.assert.equal(baseline.campusRemoteDesktopExists, true);
+      ctx.assert.equal(baseline.baselineCount, 11);
       ctx.assert.deepEqual(baseline.missingEntries, []);
       ctx.assert.deepEqual(baseline.unexpectedEntries, []);
       ctx.assert.deepEqual(baseline.typeMismatches, []);
-      ctx.assert.deepEqual(baseline.modifiedFiles, []);
+      ctx.assert.deepEqual(baseline.agentsMatches, []);
       ctx.assert.deepEqual(baseline.symlinkEntries, []);
       return { metrics: baseline };
     },

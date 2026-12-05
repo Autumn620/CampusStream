@@ -9,14 +9,41 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 test('Documentation and OSS attribution deliverables exist with required coverage', () => {
+  const licenseText = fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8');
+  assert.match(licenseText, /MIT License/);
+  assert.match(licenseText, /2026 Autumn620/);
+
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  assert.match(readme, /scripts\/start-host\.ps1/);
-  assert.match(readme, /scripts\/start-client\.ps1/);
+  const readmeLines = readme.split(/\r?\n/).length;
+  assert.ok(readmeLines >= 140 && readmeLines <= 240, `Expected concise README.md (~160-220 lines), got ${readmeLines}`);
+  assert.match(readme, /CampusStream-Setup-1\.7\.0\.exe/);
+  assert.match(readme, /CampusStream-android\.apk/);
+  assert.match(readme, /campusrdp:\/\//);
   assert.match(readme, /\/ca\.crt/);
+  assert.match(readme, /nameConstraints/);
+  assert.match(readme, /365/);
   assert.match(readme, /IP_UNICAST_IF/);
-  assert.match(readme, /11\.362 ms/);
-  assert.match(readme, /160\.21 Mbps/);
-  assert.match(readme, /docs\/SUPER_SCREEN_EVALUATION\.md/);
+  assert.match(readme, /198\.18\.0\.0\/15/);
+  assert.match(readme, /docs\/DEVELOPMENT\.md/);
+  assert.match(readme, /THIRD_PARTY_NOTICES\.md/);
+  assert.match(readme, /LICENSE/);
+  assert.match(readme, /MIT/);
+  assert.match(readme, /GPL v3|GPL-3\.0/);
+  assert.match(readme, /npm\.cmd/);
+  assert.equal(/agentwork|C:\\mingw64|campusstream2026/i.test(readme), false, 'README.md must not leak personal paths or secrets');
+
+  const devGuide = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'DEVELOPMENT.md'), 'utf8');
+  assert.match(devGuide, /npm\.cmd test/);
+  assert.match(devGuide, /uv run pytest/);
+  assert.match(devGuide, /scripts\/build-host-agent\.ps1/);
+  assert.match(devGuide, /testDebugUnitTest/);
+  assert.match(devGuide, /assembleDebug/);
+  assert.match(devGuide, /network\//);
+  assert.match(devGuide, /host-agent\//);
+  assert.match(devGuide, /transport\//);
+  assert.match(devGuide, /apps\/windows-desktop\//);
+  assert.match(devGuide, /apps\/android-client\//);
+  assert.equal(/agentwork|C:\\mingw64|campusstream2026/i.test(devGuide), false, 'docs/DEVELOPMENT.md must not leak personal paths or secrets');
 
   const notices = fs.readFileSync(path.join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
   assert.match(notices, /9\.1-essentials_build/);
@@ -26,6 +53,12 @@ test('Documentation and OSS attribution deliverables exist with required coverag
   assert.match(notices, /BSD-3-Clause/);
   assert.match(notices, /PyAudioWPatch/);
   assert.match(notices, /oem165\.inf/);
+  assert.match(notices, /electron/i);
+  assert.match(notices, /PyAV/i);
+  assert.match(notices, /PyInstaller/i);
+  assert.match(notices, /OkHttp/i);
+  assert.match(notices, /ZXing/i);
+  assert.match(notices, /Kotlin/i);
 
   const ossEval = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'OSS_EVALUATION.md'), 'utf8');
   assert.match(ossEval, /Sunshine/);
@@ -78,6 +111,8 @@ test('M5 code and scripts contain zero public IP curl or external internet laten
 
 test('package.json preserves all M1-M4 scripts and adds only test:super-screen and eval:superscreen', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, '1.7.0');
+  assert.equal(/C:\\mingw64/i.test(pkg.scripts['build:native']), false, 'build:native must not hardcode C:\\mingw64');
   const expectedM1ToM4 = [
     'build:native',
     'test',

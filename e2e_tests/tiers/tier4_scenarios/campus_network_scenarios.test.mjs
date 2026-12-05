@@ -320,8 +320,8 @@ export const tests = [
       'Snapshots workspace baseline and ffmpeg PIDs, executes a full pinned UDP+WSS video+audio session, shuts down daemon cleanly, and verifies 0 leaked PIDs, freed ports, and intact 18-entry parent baseline.',
     timeoutMs: 60000,
     async run(ctx) {
-      const preBaseline = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
-      ctx.assert.equal(preBaseline.ok, true, `Pre-session workspace baseline invalid: ${JSON.stringify(preBaseline)}`);
+      const preBaseline = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
+      ctx.assert.equal(preBaseline.ok, true, `Pre-session repository baseline invalid: ${JSON.stringify(preBaseline)}`);
 
       const { validNics } = getPhysicalNicsLocal(ctx);
       const nic = validNics[0];
@@ -402,9 +402,9 @@ export const tests = [
         sock.bind(boundUdpPort, nic.ipv4, () => sock.close(resolve));
       });
 
-      const postBaseline = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
-      ctx.assert.equal(postBaseline.ok, true, `Post-session workspace baseline mutated: ${JSON.stringify(postBaseline)}`);
-      ctx.assert.equal(postBaseline.baselineCount, 18);
+      const postBaseline = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
+      ctx.assert.equal(postBaseline.ok, true, `Post-session repository baseline mutated: ${JSON.stringify(postBaseline)}`);
+      ctx.assert.equal(postBaseline.baselineCount, 11);
 
       return {
         metrics: {

@@ -88,7 +88,7 @@ Campus networks with international internet connectivity often run local Clash/M
 
 ## 6. Verification Commands (Strictly Local-Only)
 
-Run from `d:\agentwork\微开发\campus_remote_desktop`:
+Run from the repository root:
 
 ```powershell
 # 1. One-shot local NIC & TUN exclusion check

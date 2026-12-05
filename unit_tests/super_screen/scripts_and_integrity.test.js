@@ -22,28 +22,21 @@ function runExec(cmd, args, cwd = REPO_ROOT) {
   });
 }
 
-const BASELINE_DIRS = [
-  'chat bot in wechat',
-  'manim视频',
-  'projects',
-  '病例10_宫颈鳞癌放化疗后MHT多学科协同',
-  '病例11_围绝经期子宫腺肌症芬悦宁管理',
-  '病例3_早发子宫内膜癌术后低剂量MHT管理',
-  '病例4_POI伴经期头痛MHT阶梯换药管理',
-  '病例5_全宫切除伴偏头痛改用经皮雌二醇',
-  '病例6_MHT停药致异常出血与宫内光团',
-  '病例7_长期MHT合并GSM联合普罗雌烯管理',
-  '病例8_内膜癌放疗后拒绝全身HRT局用管理',
-  '病例9_围绝经期内膜增厚撤退后序贯MHT',
+const REQUIRED_REPO_DIRS = [
+  'network',
+  'transport',
+  'host-agent',
+  'client-win',
+  'client-mobile',
+  'apps/windows-desktop',
+  'apps/android-client',
 ];
 
-const BASELINE_FILES = [
-  'c65c12a52a58510d747660317bb957f7.png',
-  '病例1_例练经典平台填报速贴版.md',
-  '病例1_年轻未成熟畸胎瘤术后MHT规范管理.docx',
-  '病例2_例练经典平台填报速贴版.md',
-  '病例2_早发性卵巢功能不全50岁MHT减量管理.docx',
-  '病例大赛投稿计划书.md',
+const REQUIRED_REPO_FILES = [
+  'LICENSE',
+  'README.md',
+  'package.json',
+  'pyproject.toml',
 ];
 
 test('All PowerShell scripts in scripts/ pass PS 5.1 AST syntax parsing', async () => {
@@ -133,7 +126,29 @@ test('check-network.ps1 runs strictly locally and rejects Meta TUN and APIPA', a
   }
 });
 
-test('check-workspace-integrity.ps1 passes on real workspace and detects missing, extra, or .agents violations', async () => {
+test('check-workspace-integrity.ps1 passes on real repo and detects missing, extra, or .agents violations', async () => {
+  const helpRes = await runExec('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    'scripts/check-workspace-integrity.ps1',
+    '--help',
+  ]);
+  assert.equal(helpRes.code, 0, helpRes.stderr);
+  assert.match(helpRes.stdout, /Repository Structure/);
+
+  const dryRes = await runExec('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    'scripts/check-workspace-integrity.ps1',
+    '--dry-run',
+  ]);
+  assert.equal(dryRes.code, 0, dryRes.stderr);
+  assert.match(dryRes.stdout, /DRY RUN/);
+
   const realRes = await runExec('powershell.exe', [
     '-NoProfile',
     '-ExecutionPolicy',
@@ -145,15 +160,20 @@ test('check-workspace-integrity.ps1 passes on real workspace and detects missing
   assert.equal(realRes.code, 0, realRes.stdout + realRes.stderr);
   const realJson = JSON.parse(realRes.stdout);
   assert.equal(realJson.ok, true);
-  assert.equal(realJson.actualTopLevelCount, 19);
-  assert.equal(realJson.agentsMatchesInProject.length, 0);
+  assert.deepEqual(realJson.requiredMissing, []);
+  assert.deepEqual(realJson.unexpectedEntries, []);
+  assert.deepEqual(realJson.typeMismatches, []);
+  assert.deepEqual(realJson.agentsMatchesInProject, []);
 
-  // Fixture tests in temp dir
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cs_integrity_'));
+  // Fixture tests on isolated mock repo in os.tmpdir()
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'cs_repo_integrity_'));
   try {
-    for (const d of BASELINE_DIRS) fs.mkdirSync(path.join(tmpRoot, d));
-    for (const f of BASELINE_FILES) fs.writeFileSync(path.join(tmpRoot, f), 'ok');
-    fs.mkdirSync(path.join(tmpRoot, 'campus_remote_desktop'));
+    for (const relDir of REQUIRED_REPO_DIRS) {
+      fs.mkdirSync(path.join(tmpRepo, relDir), { recursive: true });
+    }
+    for (const relFile of REQUIRED_REPO_FILES) {
+      fs.writeFileSync(path.join(tmpRepo, relFile), 'ok');
+    }
 
     const okMock = await runExec('powershell.exe', [
       '-NoProfile',
@@ -162,14 +182,15 @@ test('check-workspace-integrity.ps1 passes on real workspace and detects missing
       '-File',
       'scripts/check-workspace-integrity.ps1',
       '--json',
-      '--workspace-root',
-      tmpRoot,
+      '--project-root',
+      tmpRepo,
     ]);
-    assert.equal(okMock.code, 0, okMock.stdout);
+    assert.equal(okMock.code, 0, okMock.stdout + okMock.stderr);
+    assert.equal(JSON.parse(okMock.stdout).ok, true);
 
-    // Case (a): missing Chinese file
-    const missingPath = path.join(tmpRoot, BASELINE_FILES[1]);
-    fs.unlinkSync(missingPath);
+    // Case (a): missing required file
+    const missingFile = path.join(tmpRepo, 'README.md');
+    fs.unlinkSync(missingFile);
     const missMock = await runExec('powershell.exe', [
       '-NoProfile',
       '-ExecutionPolicy',
@@ -177,15 +198,15 @@ test('check-workspace-integrity.ps1 passes on real workspace and detects missing
       '-File',
       'scripts/check-workspace-integrity.ps1',
       '--json',
-      '--workspace-root',
-      tmpRoot,
+      '--project-root',
+      tmpRepo,
     ]);
     assert.notEqual(missMock.code, 0);
-    assert.equal(JSON.parse(missMock.stdout).missingFiles.length, 1);
-    fs.writeFileSync(missingPath, 'ok');
+    assert.deepEqual(JSON.parse(missMock.stdout).requiredMissing, ['README.md']);
+    fs.writeFileSync(missingFile, 'ok');
 
-    // Case (b): extra unexpected file
-    const extraPath = path.join(tmpRoot, 'unexpected.txt');
+    // Case (b): extra unexpected file at repo root
+    const extraPath = path.join(tmpRepo, 'unexpected.txt');
     fs.writeFileSync(extraPath, 'bad');
     const extraMock = await runExec('powershell.exe', [
       '-NoProfile',
@@ -195,14 +216,15 @@ test('check-workspace-integrity.ps1 passes on real workspace and detects missing
       'scripts/check-workspace-integrity.ps1',
       '--json',
       '--workspace-root',
-      tmpRoot,
+      tmpRepo,
     ]);
     assert.notEqual(extraMock.code, 0);
     assert.deepEqual(JSON.parse(extraMock.stdout).unexpectedEntries, ['unexpected.txt']);
     fs.unlinkSync(extraPath);
 
-    // Case (c): .agents inside mock campus_remote_desktop
-    fs.mkdirSync(path.join(tmpRoot, 'campus_remote_desktop', '.agents'));
+    // Case (c): .agents inside mock repo
+    const agentsDir = path.join(tmpRepo, '.agents');
+    fs.mkdirSync(agentsDir);
     const agentsMock = await runExec('powershell.exe', [
       '-NoProfile',
       '-ExecutionPolicy',
@@ -210,12 +232,12 @@ test('check-workspace-integrity.ps1 passes on real workspace and detects missing
       '-File',
       'scripts/check-workspace-integrity.ps1',
       '--json',
-      '--workspace-root',
-      tmpRoot,
+      '--project-root',
+      tmpRepo,
     ]);
     assert.notEqual(agentsMock.code, 0);
     assert.equal(JSON.parse(agentsMock.stdout).agentsMatchesInProject.length, 1);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRepo, { recursive: true, force: true });
   }
 });

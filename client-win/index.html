@@ -86,15 +86,157 @@
         </div>
       </section>
 
-      <section class="win-drawer-section">
-        <div class="win-section-title">一键发送系统热键</div>
-        <div class="win-hotkey-grid">
-          <button type="button" class="cs-btn" data-testid="hotkey-esc">Esc</button>
-          <button type="button" class="cs-btn" data-testid="hotkey-win">Win</button>
-          <button type="button" class="cs-btn" data-testid="hotkey-alt-tab">Alt + Tab</button>
-          <button type="button" class="cs-btn" data-testid="hotkey-win-d">Win + D</button>
-          <button type="button" class="cs-btn" data-testid="hotkey-taskmgr">Ctrl+Shift+Esc</button>
-          <button type="button" class="cs-btn" data-testid="hotkey-cad">Ctrl+Alt+Del</button>
+      <section class="win-drawer-section" data-testid="hotkey-section">
+        <div class="win-section-title-row">
+          <span class="win-section-title">常用组合快捷键</span>
+          <div class="win-section-actions">
+            <button type="button" class="cs-btn cs-btn-xs cs-btn-drawer" data-testid="btn-hotkey-add-toggle">＋ 自定义快捷键</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-testid="btn-hotkey-reset">恢复默认</button>
+          </div>
+        </div>
+
+        <div class="win-hotkey-grid" data-testid="win-hotkey-grid"></div>
+
+        <div class="win-hotkey-creator" data-testid="hotkey-creator" hidden>
+          <div class="win-hotkey-creator-head">
+            <span>新建自定义快捷键</span>
+            <span class="win-hotkey-preview" data-testid="hotkey-combo-preview">Ctrl + Alt + F</span>
+          </div>
+
+          <div class="win-hotkey-templates" data-testid="hotkey-templates">
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="AltLeft" data-template-key="F4" data-template-name="关闭窗口">Alt+F4</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="MetaLeft" data-template-key="KeyE" data-template-name="文件管理器">Win+E</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="ControlLeft,ShiftLeft" data-template-key="KeyP" data-template-name="命令面板">Ctrl+Shift+P</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="ShiftLeft,AltLeft" data-template-key="KeyF" data-template-name="格式化代码">Shift+Alt+F</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="ControlLeft" data-template-key="Space" data-template-name="切换输入法">Ctrl+Space</button>
+            <button type="button" class="cs-btn cs-btn-xs" data-template-mods="MetaLeft" data-template-key="KeyL" data-template-name="锁屏">Win+L</button>
+          </div>
+
+          <label class="win-drawer-field">
+            <span>快捷键名称（留空则自动生成组合键名）</span>
+            <input type="text" data-testid="hotkey-name-input" maxlength="28" placeholder="例如：格式化代码 / 切屏 / 命令面板" />
+          </label>
+
+          <div class="win-hotkey-mods">
+            <label class="win-mod-check">
+              <input type="checkbox" value="ControlLeft" data-testid="hotkey-mod-ctrl" checked />
+              <span>Ctrl</span>
+            </label>
+            <label class="win-mod-check">
+              <input type="checkbox" value="AltLeft" data-testid="hotkey-mod-alt" checked />
+              <span>Alt</span>
+            </label>
+            <label class="win-mod-check">
+              <input type="checkbox" value="ShiftLeft" data-testid="hotkey-mod-shift" />
+              <span>Shift</span>
+            </label>
+            <label class="win-mod-check">
+              <input type="checkbox" value="MetaLeft" data-testid="hotkey-mod-win" />
+              <span>Win</span>
+            </label>
+          </div>
+
+          <label class="win-drawer-field">
+            <span>目标按键</span>
+            <select data-testid="hotkey-target-key">
+              <option value="">（仅发送所选修饰键）</option>
+              <optgroup label="常用控制与编辑">
+                <option value="Escape">Esc</option>
+                <option value="Tab">Tab</option>
+                <option value="Enter">Enter</option>
+                <option value="Space">Space (空格)</option>
+                <option value="Backspace">Backspace (退格)</option>
+                <option value="Delete">Delete</option>
+                <option value="Insert">Insert</option>
+                <option value="Home">Home</option>
+                <option value="End">End</option>
+                <option value="PageUp">PageUp</option>
+                <option value="PageDown">PageDown</option>
+                <option value="PrintScreen">PrintScreen</option>
+                <option value="Pause">Pause</option>
+                <option value="ContextMenu">Menu (右键菜单)</option>
+              </optgroup>
+              <optgroup label="方向键">
+                <option value="ArrowUp">↑ Up</option>
+                <option value="ArrowDown">↓ Down</option>
+                <option value="ArrowLeft">← Left</option>
+                <option value="ArrowRight">→ Right</option>
+              </optgroup>
+              <optgroup label="功能键 F1–F12">
+                <option value="F1">F1</option>
+                <option value="F2">F2</option>
+                <option value="F3">F3</option>
+                <option value="F4">F4</option>
+                <option value="F5">F5</option>
+                <option value="F6">F6</option>
+                <option value="F7">F7</option>
+                <option value="F8">F8</option>
+                <option value="F9">F9</option>
+                <option value="F10">F10</option>
+                <option value="F11">F11</option>
+                <option value="F12">F12</option>
+              </optgroup>
+              <optgroup label="字母 A–Z">
+                <option value="KeyA">A</option>
+                <option value="KeyB">B</option>
+                <option value="KeyC">C</option>
+                <option value="KeyD">D</option>
+                <option value="KeyE">E</option>
+                <option value="KeyF" selected>F</option>
+                <option value="KeyG">G</option>
+                <option value="KeyH">H</option>
+                <option value="KeyI">I</option>
+                <option value="KeyJ">J</option>
+                <option value="KeyK">K</option>
+                <option value="KeyL">L</option>
+                <option value="KeyM">M</option>
+                <option value="KeyN">N</option>
+                <option value="KeyO">O</option>
+                <option value="KeyP">P</option>
+                <option value="KeyQ">Q</option>
+                <option value="KeyR">R</option>
+                <option value="KeyS">S</option>
+                <option value="KeyT">T</option>
+                <option value="KeyU">U</option>
+                <option value="KeyV">V</option>
+                <option value="KeyW">W</option>
+                <option value="KeyX">X</option>
+                <option value="KeyY">Y</option>
+                <option value="KeyZ">Z</option>
+              </optgroup>
+              <optgroup label="数字 0–9">
+                <option value="Digit1">1</option>
+                <option value="Digit2">2</option>
+                <option value="Digit3">3</option>
+                <option value="Digit4">4</option>
+                <option value="Digit5">5</option>
+                <option value="Digit6">6</option>
+                <option value="Digit7">7</option>
+                <option value="Digit8">8</option>
+                <option value="Digit9">9</option>
+                <option value="Digit0">0</option>
+              </optgroup>
+              <optgroup label="常用符号">
+                <option value="Minus">- (减号)</option>
+                <option value="Equal">= (等号)</option>
+                <option value="BracketLeft">[ (左中括号)</option>
+                <option value="BracketRight">] (右中括号)</option>
+                <option value="Backslash">\ (反斜杠)</option>
+                <option value="Semicolon">; (分号)</option>
+                <option value="Quote">' (单引号)</option>
+                <option value="Backquote">` (反引号)</option>
+                <option value="Comma">, (逗号)</option>
+                <option value="Period">. (句号)</option>
+                <option value="Slash">/ (斜杠)</option>
+              </optgroup>
+            </select>
+          </label>
+
+          <div class="win-hotkey-creator-actions">
+            <span class="win-drawer-hint" data-testid="hotkey-creator-error" hidden></span>
+            <button type="button" class="cs-btn cs-btn-xs" data-testid="btn-hotkey-cancel">取消</button>
+            <button type="button" class="cs-btn cs-btn-xs cs-btn-primary" data-testid="btn-hotkey-save">保存快捷键</button>
+          </div>
         </div>
       </section>
 

@@ -41,7 +41,7 @@ CampusStream was designed to deliver a UU-Remote-like daily remote control exper
 Instead of forking a monolithic `GPL-3.0`/`AGPL-3.0` C++ or Rust codebase that cannot be built cleanly on the host or easily extended for campus multi-NIC routing, CampusStream implements a clean-room modular architecture using the host's native toolchains (`Node.js 24`, `Python 3.13`, `MinGW64 g++ 14.2.0`, and portable `Gyan.FFmpeg 9.1`):
 
 1. **Zero-MSVC / Zero-Rust / Zero-Go Buildability**:
-   - The only compiled native binary is `network/native/win_net_native.cpp` (`~300` lines of C++17 N-API compiled directly by `C:\mingw64\bin\g++.exe` against Windows SDK `ws2_32`, `iphlpapi`, `ole32`, `oleaut32`).
+   - The only compiled native binary is `network/native/win_net_native.cpp` (`~300` lines of C++17 N-API compiled directly by MinGW64 `g++` against Windows SDK `ws2_32`, `iphlpapi`, `ole32`, `oleaut32`).
    - Screen capture (`ddagrab`), hardware encoding (`h264_nvenc` / `hevc_nvenc`), and CPU fallback (`libx264`) are handled via portable `vendor/ffmpeg/bin/ffmpeg.exe` (`Gyan.FFmpeg 9.1`, `GPL-3.0`) invoked strictly out-of-process over `pipe:0`/`pipe:1`.
 2. **Sub-250ms Live Preset Switching & `S1..S4` Microsecond Telemetry**:
    - Overlapped FFmpeg worker swap in `host-agent/capture_encode.py` switches across `smooth` (`720p30 4 Mbps`), `balanced` (`1080p60 20 Mbps`), `ultra` (`1440p60 50 Mbps`), and `max` (`1440p60/120 120-250 Mbps`) in **`178–233 ms` with `0` session disconnects**, whereas Sunshine/Apollo tear down and re-negotiate RTSP/Moonlight sessions.

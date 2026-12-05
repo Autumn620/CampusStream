@@ -132,4 +132,46 @@ class VirtualCursorTest {
         assertEquals(Triple(0x1D, false, false), keyEvents.last())
         assertTrue(relEvents.isEmpty())
     }
+
+    @Test
+    fun oneShotModifiersAutoReleaseAfterHotkeyWithoutBreakingLockedModifiers() {
+        val keyEvents = mutableListOf<Triple<Int, Boolean, Boolean>>()
+        val handler = TouchInputHandler(
+            onMouseAbs = { _, _, _, _ -> },
+            onMouseRel = { _, _, _, _ -> },
+            onKeyEvent = { sc, _, ext, down -> keyEvents.add(Triple(sc, ext, down)) },
+        )
+
+        // Tap Ctrl -> ONE_SHOT (does not emit premature key down until combo fires)
+        assertEquals(
+            TouchInputHandler.ModifierState.ONE_SHOT,
+            handler.tapOneShotModifier(TouchInputHandler.StickyModifier.CTRL),
+        )
+        assertTrue(handler.isModifierActive(TouchInputHandler.StickyModifier.CTRL))
+        assertTrue(keyEvents.isEmpty())
+
+        // Tap 'C' -> wraps with Ctrl down/up and auto-releases ONE_SHOT
+        handler.tapKeyRespectingModifiers(0x2E, 0x43, false)
+        assertEquals(TouchInputHandler.ModifierState.OFF, handler.getModifierState(TouchInputHandler.StickyModifier.CTRL))
+        assertEquals(
+            listOf(
+                Triple(0x1D, false, true),
+                Triple(0x2E, false, true),
+                Triple(0x2E, false, false),
+                Triple(0x1D, false, false),
+            ),
+            keyEvents,
+        )
+
+        // Long-press Alt -> LOCKED; tapping Ctrl (ONE_SHOT) + Alt+Tab keeps Alt locked and clears Ctrl
+        keyEvents.clear()
+        assertEquals(
+            TouchInputHandler.ModifierState.LOCKED,
+            handler.longPressModifier(TouchInputHandler.StickyModifier.ALT),
+        )
+        handler.tapOneShotModifier(TouchInputHandler.StickyModifier.CTRL)
+        handler.sendKeyComboRespectingModifiers(listOf(Triple(0x0F, 0x09, false)))
+        assertEquals(TouchInputHandler.ModifierState.OFF, handler.getModifierState(TouchInputHandler.StickyModifier.CTRL))
+        assertEquals(TouchInputHandler.ModifierState.LOCKED, handler.getModifierState(TouchInputHandler.StickyModifier.ALT))
+    }
 }

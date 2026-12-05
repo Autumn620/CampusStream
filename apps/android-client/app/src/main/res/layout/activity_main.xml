@@ -44,7 +44,7 @@
                         android:background="@drawable/bg_chip_active"
                         android:paddingHorizontal="8dp"
                         android:paddingVertical="2dp"
-                        android:text="v1.5"
+                        android:text="v1.6"
                         android:textColor="#38BDF8"
                         android:textSize="11sp"
                         android:textStyle="bold" />

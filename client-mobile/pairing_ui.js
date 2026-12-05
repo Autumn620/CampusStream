@@ -151,7 +151,6 @@ export class PairingUI {
       ]);
       if (statusRes.ok) {
         this.statusInfo = await statusRes.json();
-        this.el.hostName.textContent = `${this.statusInfo.hostName || 'Host'} (${this.statusInfo.ports?.https || ''})`;
       }
       if (pairingRes.ok) {
         this.pairingInfo = await pairingRes.json();
@@ -188,6 +187,20 @@ export class PairingUI {
             this.el.qrSlot.innerHTML = buildDeterministicQrSvg(qrData, 112);
           }
         }
+      }
+      if (this.statusInfo || this.pairingInfo) {
+        const resolvedHostName =
+          this.statusInfo?.hostName ||
+          this.pairingInfo?.hostName ||
+          this.pairingInfo?.bundle?.hostName ||
+          'Host';
+        const resolvedPort =
+          this.statusInfo?.ports?.https ||
+          this.pairingInfo?.endpoints?.[0]?.httpsPort ||
+          '';
+        this.el.hostName.textContent = resolvedPort
+          ? `${resolvedHostName} (${resolvedPort})`
+          : resolvedHostName;
       }
     } catch (err) {
       this.setError(`Unable to query host /api/status: ${err.message}`);

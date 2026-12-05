@@ -247,12 +247,12 @@ export const tests = [
     id: 'T2-F1.13-05',
     tier: 2,
     features: ['F1.13'],
-    title: 'Workspace integrity checker rejects unexpected mutations & symlink escapes',
+    title: 'Repository integrity checker rejects missing/extra/.agents mutations & symlink escapes',
     description:
-      'Verifies checkWorkspaceBaseline flags missing entries, unexpected siblings, modified files, and symlinks on an isolated temp mirror in os.tmpdir(), and confirms zero outside symlinks in campus_remote_desktop.',
+      'Verifies checkWorkspaceBaseline flags missing required entries, unexpected root artifacts, and .agents directories on an isolated temp repo mirror in os.tmpdir(), and confirms zero outside symlinks in the repository.',
     timeoutMs: 20000,
     async run(ctx) {
-      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crd_baseline_mirror_'));
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crd_repo_mirror_'));
       ctx.onCleanup(() => {
         try {
           fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -261,30 +261,27 @@ export const tests = [
         }
       });
 
-      // Build clean synthetic mirror matching the 18 baseline entries + campus_remote_desktop
+      // Build clean synthetic mirror matching the required repository entries
       for (const entry of WORKSPACE_BASELINE_ENTRIES) {
         const p = path.join(tmpRoot, entry.name);
         if (entry.type === 'dir') {
           fs.mkdirSync(p, { recursive: true });
         } else {
-          const buf = Buffer.alloc(entry.size, 0x61);
-          fs.writeFileSync(p, buf);
-          const mtime = new Date(Date.parse(entry.mtimeIso));
-          fs.utimesSync(p, mtime, mtime);
+          fs.mkdirSync(path.dirname(p), { recursive: true });
+          fs.writeFileSync(p, 'ok');
         }
       }
-      fs.mkdirSync(path.join(tmpRoot, 'campus_remote_desktop'), { recursive: true });
 
       const cleanResult = ctx.env.checkWorkspaceBaseline(tmpRoot);
       ctx.assert.equal(cleanResult.ok, true, `Clean synthetic mirror failed: ${JSON.stringify(cleanResult)}`);
 
-      // Inject 1 unexpected sibling, 1 deleted dir, 1 modified file, and 1 junction/symlink
+      // Inject 1 unexpected root artifact, 1 deleted required dir, 1 .agents dir, and 1 junction/symlink
       fs.writeFileSync(path.join(tmpRoot, 'unexpected_stray.txt'), 'stray');
-      fs.rmSync(path.join(tmpRoot, 'projects'), { recursive: true, force: true });
-      fs.writeFileSync(path.join(tmpRoot, 'c65c12a52a58510d747660317bb957f7.png'), 'tampered');
+      fs.rmSync(path.join(tmpRoot, 'network'), { recursive: true, force: true });
+      fs.mkdirSync(path.join(tmpRoot, '.agents'), { recursive: true });
       try {
         fs.symlinkSync(
-          path.join(tmpRoot, 'campus_remote_desktop'),
+          path.join(tmpRoot, 'transport'),
           path.join(tmpRoot, 'escape_junction'),
           'junction'
         );
@@ -294,14 +291,14 @@ export const tests = [
 
       const dirtyResult = ctx.env.checkWorkspaceBaseline(tmpRoot);
       ctx.assert.equal(dirtyResult.ok, false, 'checkWorkspaceBaseline must return ok: false on mutated mirror');
-      ctx.assert.ok(dirtyResult.missingEntries.includes('projects'), 'Expected missingEntries to catch deleted dir');
+      ctx.assert.ok(dirtyResult.missingEntries.includes('network'), 'Expected missingEntries to catch deleted dir');
       ctx.assert.ok(
         dirtyResult.unexpectedEntries.some((e) => e.name === 'unexpected_stray.txt'),
         'Expected unexpectedEntries to catch stray file'
       );
       ctx.assert.ok(
-        dirtyResult.modifiedFiles.some((m) => m.name === 'c65c12a52a58510d747660317bb957f7.png'),
-        'Expected modifiedFiles to catch altered baseline file'
+        dirtyResult.agentsMatches.length >= 1,
+        'Expected agentsMatches to catch .agents directory'
       );
 
       // Scan real campus_remote_desktop (excluding node_modules and .venv) for symlinks pointing outside workspaceRoot
@@ -332,12 +329,12 @@ export const tests = [
     id: 'T2-F1.13-06',
     tier: 2,
     features: ['F1.13'],
-    title: 'scripts/ dry-run & error paths leave parent workspace baseline unmodified',
+    title: 'scripts/ dry-run & error paths leave repository baseline unmodified',
     description:
-      'Runs --dry-run and invalid-arg commands on all scripts/ launchers and verifies checkWorkspaceBaseline(parentWorkspaceRoot) remains ok: true afterwards.',
+      'Runs --dry-run and invalid-arg commands on all scripts/ launchers and verifies checkWorkspaceBaseline(workspaceRoot) remains ok: true afterwards.',
     timeoutMs: 25000,
     async run(ctx) {
-      const before = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
+      const before = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
       ctx.assert.equal(before.ok, true, `Baseline invalid before script execution: ${JSON.stringify(before)}`);
 
       const scripts = listPackagingScripts(ctx);
@@ -346,7 +343,7 @@ export const tests = [
         await runWrappedScript(ctx, scriptPath, ['--invalid-unknown-flag-xyz'], { timeoutMs: 5000 });
       }
 
-      const after = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
+      const after = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
       ctx.assert.equal(after.ok, true, `Baseline drifted after script execution: ${JSON.stringify(after)}`);
       return { metrics: { scriptsChecked: scripts.length, baselineOk: after.ok } };
     },

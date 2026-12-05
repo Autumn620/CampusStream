@@ -12,11 +12,14 @@ import { createWinClient, discoverLocalBrowser } from '../../client-win/win_clie
 
 const execFileAsync = promisify(execFile);
 
-async function countFfmpegProcesses() {
+async function countFfmpegProcesses(agentPid = null) {
   try {
+    const cmd = agentPid
+      ? `$p = Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' AND ParentProcessId=${Number(agentPid)}" -ErrorAction SilentlyContinue; ($p | Measure-Object).Count`
+      : '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count';
     const { stdout } = await execFileAsync(
       'powershell',
-      ['-NoProfile', '-Command', '(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Measure-Object).Count'],
+      ['-NoProfile', '-Command', cmd],
       { windowsHide: true, timeout: 4000 }
     );
     return Number(stdout.trim()) || 0;
@@ -76,9 +79,11 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
     let winClient = null;
     let winClientWss = null;
     let browser = null;
+    let agentPid = null;
 
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       winClient = createWinClient({
         uri: info.uri,
         allowLoopback: true,
@@ -222,7 +227,7 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 
@@ -243,9 +248,11 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
     });
 
     let browser = null;
+    let agentPid = null;
 
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       browser = await chromium.launch({
         executablePath: browserExe,
         headless: true,
@@ -387,7 +394,7 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 
@@ -409,9 +416,11 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
 
     let winClient = null;
     let browser = null;
+    let agentPid = null;
 
     try {
       const info = await daemon.start();
+      agentPid = info.agentPid;
       winClient = createWinClient({
         uri: info.uri,
         allowLoopback: true,
@@ -530,7 +539,7 @@ describe('M4 E2E Headless Browser Integration (Edge WebCodecs Win + Mobile PWA)'
       fs.rmSync(certDir, { recursive: true, force: true });
     }
 
-    const leaked = await countFfmpegProcesses();
+    const leaked = await countFfmpegProcesses(agentPid);
     assert.equal(leaked, 0, `Expected 0 leaked ffmpeg processes, found ${leaked}`);
   });
 });

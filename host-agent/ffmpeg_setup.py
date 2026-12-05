@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -27,8 +29,28 @@ FULL_FFMPEG_SHA256 = (
 )
 
 
-def default_project_root() -> Path:
+def _resolve_core_root() -> Path:
+    """Resolve core asset root from CAMPUS_CORE_ROOT, PyInstaller frozen layout, or source tree."""
+    env_root = os.environ.get("CAMPUS_CORE_ROOT")
+    if env_root:
+        cand = Path(env_root).expanduser()
+        if cand.is_dir():
+            return cand.resolve()
+
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        for cand in (exe_dir, exe_dir.parent):
+            if (cand / "vendor" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file() or (
+                cand / "host-agent" / "presets.json"
+            ).is_file():
+                return cand
+        return exe_dir.parent
+
     return Path(__file__).resolve().parent.parent
+
+
+def default_project_root() -> Path:
+    return _resolve_core_root()
 
 
 def resolve_ffmpeg_paths(project_root: Path | str | None = None) -> dict[str, Path]:

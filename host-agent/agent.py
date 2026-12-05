@@ -17,16 +17,20 @@ from typing import Any, BinaryIO, Callable
 if sys.platform == "win32":
     import msvcrt
 
-# Ensure host-agent directory is importable regardless of cwd
-_HOST_AGENT_DIR = str(Path(__file__).resolve().parent)
-if _HOST_AGENT_DIR not in sys.path:
-    sys.path.insert(0, _HOST_AGENT_DIR)
+# Ensure host-agent directory is importable regardless of cwd when running from source
+if not getattr(sys, "frozen", False):
+    _HOST_AGENT_DIR = str(Path(__file__).resolve().parent)
+    if _HOST_AGENT_DIR not in sys.path:
+        sys.path.insert(0, _HOST_AGENT_DIR)
+else:
+    _HOST_AGENT_DIR = str(Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)))
 
 from audio_capture import AudioCaptureEngine, AudioFrameEvent
 from capture_encode import VideoCaptureEngine, VideoFrameEvent
 from clipboard_win32 import ClipboardError, get_clipboard, set_clipboard
 from clock import qpc_us
 from display_win32 import get_display_by_id, list_displays, set_display_refresh_rate
+from ffmpeg_setup import _resolve_core_root
 from input_win32 import InputInjector, get_virtual_screen_rect, is_pid_elevated
 from presets import list_presets
 
@@ -300,6 +304,12 @@ class HostAgent:
                     encoder_mode=req.get("encoderMode", "auto"),
                     source=req.get("source", "ddagrab"),
                 )
+                resolved_display_id = vid_res.get("displayId") if isinstance(vid_res, dict) else None
+                if resolved_display_id:
+                    with self._target_rect_lock:
+                        missing_rect = self._target_rect is None
+                    if resolved_display_id != display_id or missing_rect:
+                        self._set_target_rect_for_display(resolved_display_id)
                 return {"video": vid_res, "audio": audio_res}
             except Exception:
                 if started_audio:
@@ -339,9 +349,13 @@ class HostAgent:
             return {"video": v, "audio": a, "released": rel}
 
         if cmd == "inject_mouse":
+            if self.video_engine.is_waiting_for_display_wake:
+                self.video_engine.nudge_display_wake()
             return self.input_injector.inject_mouse(req)
 
         if cmd == "inject_key":
+            if self.video_engine.is_waiting_for_display_wake:
+                self.video_engine.nudge_display_wake()
             return self.input_injector.inject_key(req)
 
         if cmd == "release_all_keys":

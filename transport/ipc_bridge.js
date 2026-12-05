@@ -16,22 +16,41 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '..');
 
-function resolvePythonLaunch(repoRoot, ipcMode, tcpPort = 0) {
-  const agentScript = path.join(repoRoot, 'host-agent', 'agent.py');
-  const venvPython = path.join(repoRoot, '.venv', 'Scripts', 'python.exe');
-  const fallbackVenvPython = path.join(DEFAULT_REPO_ROOT, '.venv', 'Scripts', 'python.exe');
-  const ipcArgs =
+export function resolvePythonLaunch(repoRoot, ipcMode, tcpPort = 0) {
+  const modeArgs =
     ipcMode === 'tcp'
-      ? [agentScript, '--ipc-mode', 'tcp', '--tcp-port', String(tcpPort)]
-      : [agentScript, '--ipc-mode', 'stdio'];
+      ? ['--ipc-mode', 'tcp', '--tcp-port', String(tcpPort)]
+      : ['--ipc-mode', 'stdio'];
 
+  const frozenExe = path.join(repoRoot, 'host-agent-bin', 'campus-host-agent.exe');
+  if (fs.existsSync(frozenExe)) {
+    return { command: frozenExe, args: modeArgs, usesUv: false, launchMode: 'frozen-exe' };
+  }
+
+  const agentScript = path.join(repoRoot, 'host-agent', 'agent.py');
+  const scriptArgs = [agentScript, ...modeArgs];
+
+  const embeddedPython = path.join(repoRoot, 'python-runtime', 'python.exe');
+  if (fs.existsSync(embeddedPython)) {
+    return { command: embeddedPython, args: scriptArgs, usesUv: false, launchMode: 'embedded-python' };
+  }
+
+  const venvPython = path.join(repoRoot, '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(venvPython)) {
-    return { command: venvPython, args: ipcArgs, usesUv: false };
+    return { command: venvPython, args: scriptArgs, usesUv: false, launchMode: 'venv' };
   }
+
+  const fallbackVenvPython = path.join(DEFAULT_REPO_ROOT, '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(fallbackVenvPython)) {
-    return { command: fallbackVenvPython, args: ipcArgs, usesUv: false };
+    return { command: fallbackVenvPython, args: scriptArgs, usesUv: false, launchMode: 'venv' };
   }
-  return { command: 'uv', args: ['run', '--no-sync', 'python', ...ipcArgs], usesUv: true };
+
+  return {
+    command: 'uv',
+    args: ['run', '--no-sync', 'python', ...scriptArgs],
+    usesUv: true,
+    launchMode: 'uv',
+  };
 }
 
 function killProcessTreeWindows(pid) {
@@ -86,6 +105,7 @@ export class HostAgentBridge extends EventEmitter {
     this._heartbeatTimer = null;
     this._lastStreamOptions = {};
     this._exitPromise = null;
+    this.launchMode = null;
   }
 
   get pid() {
@@ -117,12 +137,18 @@ export class HostAgentBridge extends EventEmitter {
     this._started = true;
 
     const launch = this.commandOverride
-      ? { command: this.commandOverride, args: this.argsOverride || [] }
+      ? { command: this.commandOverride, args: this.argsOverride || [], launchMode: 'override' }
       : resolvePythonLaunch(this.repoRoot, this.ipcMode, this.tcpPort);
+    this.launchMode = launch.launchMode || null;
+
+    const childEnv = {
+      ...this.env,
+      CAMPUS_CORE_ROOT: this.repoRoot,
+    };
 
     this._proc = spawn(launch.command, launch.args, {
       cwd: this.repoRoot,
-      env: this.env,
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

@@ -675,8 +675,8 @@ export const tests = [
       const { validNics } = getPhysicalNicsLocal(ctx);
       ctx.assert.ok(validNics.length >= 1);
 
-      const baseline = ctx.env.checkWorkspaceBaseline(ctx.parentWorkspaceRoot);
-      ctx.assert.equal(baseline.ok, true, `Workspace baseline violated: ${JSON.stringify(baseline)}`);
+      const baseline = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
+      ctx.assert.equal(baseline.ok, true, `Repository baseline violated: ${JSON.stringify(baseline)}`);
 
       const scanDirs = ['scripts', 'network', 'host-agent', 'transport', 'benchmarks', 'client-shared', 'client-win', 'client-mobile', 'super-screen'];
       const scanFiles = [];
