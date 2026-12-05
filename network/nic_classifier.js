@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -19,8 +20,32 @@ function loadNativeAddon() {
   }
 }
 
-export const VIRTUAL_ADAPTER_REGEX =
-  /(atrust|sangfor|meta\s*tunnel|wintun|clash|mihomo|wireguard|openvpn|tap-windows|wintap|\btun\d*\b|zerotier|tailscale|easyconnect|vpn|proxy|hyper-v|vethernet|vmware|virtualbox|vbox|bluetooth|loopback|teredo|isatap|wi-fi direct)/i;
+export const ALWAYS_BLOCKED_ADAPTER_REGEX =
+  /(clash|mihomo|sing-?box|meta\s*tunnel|\bmeta\b|wintun|wireguard|v2ray|xray|surge|shadowsocks|trojan|nekoray|nekobox|proxy|\btun\d*\b|openvpn|zerotier|tailscale|tap-windows|wintap|docker|hyper-?v|vethernet|\bwsl\b|vmware|virtualbox|vbox|bluetooth|loopback|teredo|isatap|wi-fi direct)/i;
+
+export const CAMPUS_VPN_ADAPTER_REGEX =
+  /(atrust|sangfor|easyconnect|anyconnect|globalprotect|pangp|pulse|ivanti|forticlient|fortinet|openconnect|array|hillstone)/i;
+
+export const VIRTUAL_ADAPTER_REGEX = new RegExp(
+  `${ALWAYS_BLOCKED_ADAPTER_REGEX.source}|${CAMPUS_VPN_ADAPTER_REGEX.source}|\\bvpn\\b`,
+  'i'
+);
+
+export function normalizeMac(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/[:\-.]/g, '').toLowerCase();
+  if (!/^[0-9a-f]{12}$/.test(cleaned)) return null;
+  if (cleaned === '000000000000' || cleaned === 'ffffffffffff') return null;
+  return cleaned.match(/.{2}/g).join(':');
+}
+
+export function isCampusVpnAdapter(adapter) {
+  if (!adapter || typeof adapter !== 'object') return false;
+  if (Number(adapter.ifType ?? 0) === 24) return false;
+  const text = `${adapter.description ?? ''} ${adapter.name ?? ''}`;
+  if (ALWAYS_BLOCKED_ADAPTER_REGEX.test(text)) return false;
+  return CAMPUS_VPN_ADAPTER_REGEX.test(text);
+}
 
 export function ipToInt(ip) {
   if (typeof ip !== 'string' || !net.isIPv4(ip)) {
@@ -93,17 +118,85 @@ export function classifyIpv4Address(ip, options = {}) {
   return { ip, allowed, category: 'wan', reason: allowed ? null : 'NON_PRIVATE_CIDR' };
 }
 
-export function isVirtualAdapterMetadata(adapter) {
+export function isVirtualAdapterMetadata(adapter, options = {}) {
+  if (!adapter || typeof adapter !== 'object') return true;
   const ifType = Number(adapter.ifType ?? 0);
-  if (ifType === 53 || ifType === 131 || ifType === 24) return true;
+  if (ifType === 24) return true;
+  const text = `${adapter.description ?? ''} ${adapter.name ?? ''}`;
+  if (ALWAYS_BLOCKED_ADAPTER_REGEX.test(text)) return true;
+  if (options?.allowCampusVpn && CAMPUS_VPN_ADAPTER_REGEX.test(text)) {
+    return false;
+  }
+  if (ifType === 53 || ifType === 131) return true;
   if (adapter.tunnelType !== undefined && adapter.tunnelType !== null && Number(adapter.tunnelType) !== 0) {
     return true;
   }
   if (adapter.hardwareInterface === false || adapter.connectorPresent === false) return true;
   if (Number(adapter.physicalMediumType ?? 0) === 10) return true;
   if (adapter.isVirtual === true || adapter.virtual === true) return true;
-  const text = `${adapter.description ?? ''} ${adapter.name ?? ''}`;
   return VIRTUAL_ADAPTER_REGEX.test(text);
+}
+
+function buildOsMacLookup() {
+  const macByIp = new Map();
+  const macByName = new Map();
+  let ifaces;
+  try {
+    ifaces = os.networkInterfaces();
+  } catch {
+    return { macByIp, macByName };
+  }
+  for (const [ifaceName, entries] of Object.entries(ifaces || {})) {
+    for (const entry of entries || []) {
+      if (entry.family !== 'IPv4' && entry.family !== 4) continue;
+      const mac = normalizeMac(entry.mac);
+      if (!mac) continue;
+      if (entry.address) macByIp.set(entry.address, mac);
+      if (ifaceName && !macByName.has(ifaceName)) macByName.set(ifaceName, mac);
+    }
+  }
+  return { macByIp, macByName };
+}
+
+function countPrefixFromNetmask(netmask) {
+  if (typeof netmask !== 'string' || !net.isIPv4(netmask)) return 24;
+  const n = ipToInt(netmask);
+  let bits = 0;
+  for (let i = 31; i >= 0; i -= 1) {
+    if ((n >>> i) & 1) bits += 1;
+    else break;
+  }
+  return bits;
+}
+
+function enumerateOsAdaptersFallback() {
+  const ifaces = os.networkInterfaces();
+  const out = [];
+  let syntheticIdx = 1;
+  for (const [name, entries] of Object.entries(ifaces || {})) {
+    const v4 = (entries || []).filter((e) => e.family === 'IPv4' || e.family === 4);
+    if (v4.length === 0) continue;
+    const isInternal = v4.some((e) => e.internal);
+    const mac = normalizeMac(v4[0].mac);
+    out.push({
+      ifIndex: syntheticIdx++,
+      name,
+      description: name,
+      ifType: isInternal ? 24 : 6,
+      operStatus: 1,
+      hardwareInterface: !isInternal,
+      connectorPresent: !isInternal,
+      mac,
+      unicastAddresses: v4.map((e) => ({
+        ip: e.address,
+        prefixLen: countPrefixFromNetmask(e.netmask),
+        dadState: 4,
+        skipAsSource: false,
+      })),
+      gateways: [],
+    });
+  }
+  return out;
 }
 
 function normalizeAdapterAddresses(adapter) {
@@ -129,11 +222,22 @@ function normalizeAdapterAddresses(adapter) {
 }
 
 function defaultAdapterProvider() {
-  return loadNativeAddon().enumerateAdapters();
+  if (process.platform !== 'win32') {
+    return enumerateOsAdaptersFallback();
+  }
+  const adapters = loadNativeAddon().enumerateAdapters();
+  const { macByIp, macByName } = buildOsMacLookup();
+  return adapters.map((adapter) => {
+    if (adapter.mac || adapter.macAddress || adapter.physicalAddress) return adapter;
+    const firstIp = Array.isArray(adapter.unicastAddresses) ? adapter.unicastAddresses[0]?.ip : adapter.ipv4;
+    const mac = (firstIp && macByIp.get(firstIp)) || (adapter.name && macByName.get(adapter.name)) || null;
+    return mac ? { ...adapter, mac } : adapter;
+  });
 }
 
 export function classifyNics(options = {}) {
   const sortMode = options.sortMode === 'throughput' ? 'throughput' : 'balanced';
+  const allowCampusVpn = Boolean(options.allowCampusVpn);
   const provider = options.adapterProvider ?? defaultAdapterProvider;
   const rawAdapters = Array.isArray(options.adapters) ? options.adapters : provider();
 
@@ -164,7 +268,7 @@ export function classifyNics(options = {}) {
         continue;
       }
 
-      // Stage 2: Special CIDR Gate
+      // Stage 2: Special CIDR Gate (198.18.0.0/15 & 169.254.0.0/16 are ALWAYS rejected)
       const addrClass = classifyIpv4Address(addr.ip, options);
       if (!addrClass.allowed) {
         rejected.push({ ifIndex, name, description, ipv4: addr.ip, reason: addrClass.reason });
@@ -173,9 +277,9 @@ export function classifyNics(options = {}) {
 
       const isLoopback = addrClass.category === 'loopback';
 
-      // Stage 3: VIRTUAL_ADAPTER Metadata Gate (skipped only when allowLoopback && 127/8)
+      // Stage 3: VIRTUAL_ADAPTER Metadata Gate (campus VPN admitted only when allowCampusVpn=true)
       if (!(options.allowLoopback && isLoopback)) {
-        if (isVirtualAdapterMetadata(adapter)) {
+        if (isVirtualAdapterMetadata(adapter, { allowCampusVpn })) {
           rejected.push({ ifIndex, name, description, ipv4: addr.ip, reason: 'VIRTUAL_ADAPTER' });
           continue;
         }
@@ -201,10 +305,18 @@ export function classifyNics(options = {}) {
 
       const ifType = Number(adapter.ifType ?? 0);
       const physMedia = Number(adapter.physicalMediumType ?? 0);
-      const isWireless = ifType === 71 || physMedia === 9 || /wi-?fi|wlan|802\.11/i.test(`${description} ${name}`);
-      const kind = isLoopback ? 'loopback' : (isWireless ? 'wifi' : 'ethernet');
+      const isCampusVpn = !isLoopback && allowCampusVpn && isCampusVpnAdapter(adapter);
+      const isWireless =
+        !isLoopback &&
+        !isCampusVpn &&
+        (ifType === 71 || physMedia === 9 || /wi-?fi|wlan|802\.11/i.test(`${description} ${name}`));
+      const kind = isLoopback ? 'loopback' : (isCampusVpn ? 'campus_vpn' : (isWireless ? 'wifi' : 'ethernet'));
       const metric = Number(adapter.ipv4Metric ?? adapter.metric ?? 0);
       const isWan = addrClass.category === 'wan';
+      const mac =
+        isLoopback || isCampusVpn
+          ? null
+          : normalizeMac(adapter.mac ?? adapter.macAddress ?? adapter.physicalAddress);
 
       let priorityScore;
       if (sortMode === 'throughput') {
@@ -212,6 +324,7 @@ export function classifyNics(options = {}) {
           (gateway ? 1000 : 0) +
           linkSpeedMbps -
           metric * 0.1 -
+          (isCampusVpn ? 400 : 0) -
           (isLoopback ? 5000 : 0) -
           (isWan ? 5000 : 0);
       } else {
@@ -220,6 +333,7 @@ export function classifyNics(options = {}) {
           (kind === 'ethernet' ? 200 : 0) +
           Math.min(linkSpeedMbps, 1000) -
           metric -
+          (isCampusVpn ? 400 : 0) -
           (isLoopback ? 5000 : 0) -
           (isWan ? 5000 : 0);
       }
@@ -235,7 +349,9 @@ export function classifyNics(options = {}) {
         linkSpeedMbps,
         isWireless,
         isLoopback,
+        isCampusVpn,
         kind,
+        mac,
         metric,
         priorityScore: Number(priorityScore.toFixed(2)),
       });
@@ -254,7 +370,9 @@ export function classifyNics(options = {}) {
     diagnostics: {
       hasEthernet: valid.some((n) => n.kind === 'ethernet'),
       hasWifi: valid.some((n) => n.kind === 'wifi'),
+      hasCampusVpn: valid.some((n) => n.isCampusVpn),
       hasMetaTun,
+      allowCampusVpn,
       rejectedCount: rejected.length,
       validCount: valid.length,
       sortMode,
@@ -292,6 +410,7 @@ function parseCliArgs(argv) {
     allowLoopback: false,
     allowCgnat: false,
     allowWan: false,
+    allowCampusVpn: false,
     sortMode: 'balanced',
     includeRejected: false,
     help: false,
@@ -302,6 +421,7 @@ function parseCliArgs(argv) {
     else if (arg === '--allow-loopback') opts.allowLoopback = true;
     else if (arg === '--allow-cgnat') opts.allowCgnat = true;
     else if (arg === '--allow-wan') opts.allowWan = true;
+    else if (arg === '--allow-campus-vpn') opts.allowCampusVpn = true;
     else if (arg === '--include-rejected') opts.includeRejected = true;
     else if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--sort') {
@@ -341,7 +461,7 @@ if (isMain) {
   }
   if (cli.help) {
     console.log(
-      'Usage: node network/nic_classifier.js [--json] [--include-rejected] [--allow-loopback] [--allow-cgnat] [--allow-wan] [--sort balanced|throughput]'
+      'Usage: node network/nic_classifier.js [--json] [--include-rejected] [--allow-loopback] [--allow-cgnat] [--allow-wan] [--allow-campus-vpn] [--sort balanced|throughput]'
     );
     process.exit(0);
   }

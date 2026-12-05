@@ -6,10 +6,24 @@ import com.campusstream.android.media.PacingMode
 import com.campusstream.android.net.RemoteDisplayInfo
 import org.json.JSONObject
 
+enum class StreamQualityPreset(
+    val id: String,
+    val displayName: String,
+    val subtitle: String,
+    val resolution: String,
+    val fps: Int,
+    val bitrateMbps: Int,
+) {
+    SMOOTH("smooth", "省流流畅", "720p60 · 5Mbps", "720p", 60, 5),
+    BALANCED("balanced", "均衡推荐", "1080p60 · 12Mbps", "1080p", 60, 12),
+    ULTRA("ultra", "极清高刷", "原屏 · 60fps · 25Mbps", "native", 60, 25),
+    CUSTOM("custom", "自定义", "高级参数已自定义", "1080p", 60, 12);
+}
+
 data class StreamSettings(
-    val resolution: String = "native",
+    val resolution: String = "1080p",
     val fps: Int = 60,
-    val bitrateMbps: Int = 25,
+    val bitrateMbps: Int = 12,
     val codec: String = "h264",
     val rc: String = "vbr",
     val preferUdp: Boolean = true,
@@ -31,7 +45,7 @@ data class StreamSettings(
     fun normalized(): StreamSettings = StreamSettings(
         resolution = when (resolution.trim().lowercase()) {
             "720p", "1080p", "1440p", "native" -> resolution.trim().lowercase()
-            else -> "native"
+            else -> "1080p"
         },
         fps = if (fps in ALLOWED_FPS) fps else 60,
         bitrateMbps = bitrateMbps.coerceIn(MIN_BITRATE_MBPS, MAX_BITRATE_MBPS),
@@ -65,6 +79,20 @@ data class StreamSettings(
         imeSyncMode = if (imeSyncMode.trim().lowercase() == "draft") "draft" else "live",
     )
 
+    fun matchedQualityPreset(): StreamQualityPreset = when {
+        resolution == "720p" && fps == 60 && bitrateMbps == 5 -> StreamQualityPreset.SMOOTH
+        resolution == "1080p" && fps == 60 && bitrateMbps == 12 -> StreamQualityPreset.BALANCED
+        resolution == "native" && fps == 60 && bitrateMbps == 25 -> StreamQualityPreset.ULTRA
+        else -> StreamQualityPreset.CUSTOM
+    }
+
+    fun withQualityPreset(preset: StreamQualityPreset): StreamSettings = when (preset) {
+        StreamQualityPreset.SMOOTH -> copy(resolution = "720p", fps = 60, bitrateMbps = 5)
+        StreamQualityPreset.BALANCED -> copy(resolution = "1080p", fps = 60, bitrateMbps = 12)
+        StreamQualityPreset.ULTRA -> copy(resolution = "native", fps = 60, bitrateMbps = 25)
+        StreamQualityPreset.CUSTOM -> this
+    }
+
     fun resolvedPresetId(): String = when (resolution) {
         "720p" -> "smooth"
         "1080p" -> "balanced"
@@ -89,6 +117,19 @@ data class StreamSettings(
         "DIRECT" -> TouchInputHandler.Mode.DIRECT
         "TRACKPAD" -> TouchInputHandler.Mode.TRACKPAD
         else -> TouchInputHandler.Mode.VIRTUAL_MOUSE
+    }
+
+    fun plainChineseSummary(): String {
+        val preset = matchedQualityPreset()
+        val qualityPart = if (preset != StreamQualityPreset.CUSTOM) {
+            "${preset.displayName} (${preset.subtitle})"
+        } else {
+            val resLabel = if (resolution == "native") "原屏" else resolution
+            "$resLabel ${fps}fps · ${bitrateMbps}Mbps"
+        }
+        val netPart = if (preferUdp) "校园网直连 (UDP)" else "兼容模式 (TCP)"
+        val fecPart = if (preferUdp && fecPercent > 0) " · 防卡顿保护" else ""
+        return "画质档位: $qualityPart · $netPart$fecPart"
     }
 
     fun toJson(): JSONObject = JSONObject()
@@ -134,9 +175,9 @@ data class StreamSettings(
         }
 
         fun fromJson(obj: JSONObject): StreamSettings = StreamSettings(
-            resolution = obj.optString("resolution", "native"),
+            resolution = obj.optString("resolution", "1080p"),
             fps = obj.optInt("fps", 60),
-            bitrateMbps = obj.optInt("bitrateMbps", 25),
+            bitrateMbps = obj.optInt("bitrateMbps", 12),
             codec = obj.optString("codec", "h264"),
             rc = obj.optString("rc", "vbr"),
             preferUdp = obj.optBoolean("preferUdp", true),

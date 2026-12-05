@@ -1,0 +1,214 @@
+name: CampusStream CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-tests:
+    name: Node Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run pure-logic Node unit tests (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          node --test --test-concurrency=1 \
+            unit_tests/network/nic_classifier.test.js \
+            unit_tests/network/bundle.test.js \
+            unit_tests/network/mdns.test.js \
+            unit_tests/network/proxy_guard.test.js \
+            unit_tests/network/rendezvous.test.js \
+            unit_tests/network/tls_ca.test.js \
+            unit_tests/network/wol.test.js \
+            unit_tests/network/connectivity_check.test.js \
+            unit_tests/transport/auth.test.js \
+            unit_tests/transport/trusted_devices.test.js \
+            unit_tests/transport/file_transfer.test.js \
+            unit_tests/transport/host_daemon_v2.test.js \
+            unit_tests/transport/clock_sync.test.js \
+            unit_tests/transport/protocol.test.js \
+            unit_tests/transport/ws_backpressure.test.js \
+            unit_tests/clients/annexb.test.js \
+            unit_tests/clients/protocol_browser.test.js \
+            unit_tests/clients/regression_fixes.test.js \
+            unit_tests/clients/touch_ime.test.js \
+            unit_tests/super_screen/docs_and_local_network.test.js
+
+      - name: Setup uv and Python 3.12 (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          uv python install 3.12
+          uv sync
+
+      - name: Run Node unit tests (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          node --test --test-concurrency=1 `
+            unit_tests/network/*.test.js `
+            unit_tests/transport/*.test.js `
+            unit_tests/clients/annexb.test.js `
+            unit_tests/clients/protocol_browser.test.js `
+            unit_tests/clients/regression_fixes.test.js `
+            unit_tests/clients/touch_ime.test.js `
+            unit_tests/super_screen/*.test.js
+
+  python-tests:
+    name: Python Host Agent Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.12 and dependencies
+        shell: pwsh
+        run: |
+          uv python install 3.12
+          uv sync
+
+      - name: Run pytest unit tests
+        shell: pwsh
+        run: uv run pytest unit_tests/host_agent unit_tests/network unit_tests/tier5_adversarial -v
+
+  android-ci:
+    name: Android Unit Tests & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Run Android unit tests and assemble Debug APK (zero secrets)
+        working-directory: apps/android-client
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew testDebugUnitTest assembleDebug --no-daemon --max-workers=2
+          else
+            gradle testDebugUnitTest assembleDebug --no-daemon --max-workers=2
+          fi
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: campusstream-android-debug-apk
+          path: apps/android-client/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  hygiene-check:
+    name: Hygiene, Secrets & Version Parity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify 4-way version parity, zero leaked secrets/keys, and clean manifests
+        run: |
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const desktopPkg = JSON.parse(fs.readFileSync("apps/windows-desktop/package.json", "utf8")).version;
+            const pyproject = fs.readFileSync("pyproject.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+            const gradleVersion = fs.readFileSync("apps/android-client/app/build.gradle.kts", "utf8").match(/versionName\s*=\s*"([^"]+)"/)?.[1];
+
+            const versions = { rootPkg, desktopPkg, pyproject, gradleVersion };
+            if (!rootPkg || new Set(Object.values(versions)).size !== 1) {
+              console.error("Version mismatch across 4 manifests:", versions);
+              process.exit(1);
+            }
+            console.log("4-way version parity OK:", rootPkg);
+
+            const tracked = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+            const forbiddenFileRe = /\.(jks|pem|key|crt)$|(^|\/)(local\.properties|trusted_devices\.json|host-config\.json|audit\.log)$/i;
+            const badFiles = tracked.filter((f) => forbiddenFileRe.test(f));
+            if (badFiles.length > 0) {
+              console.error("Forbidden tracked credential/key/state files:", badFiles);
+              process.exit(1);
+            }
+
+            const secretLiteral = "campus" + "stream2026";
+            const mingwPath = "C:\\\\" + "mingw64";
+            const personalHash = "c65c12a52a58510d" + "747660317bb957f7";
+            const patterns = [
+              { name: "personal_workspace", re: new RegExp("agent" + "work|\u5fae\u5f00" + "\u53d1|\u75c5" + "\u4f8b", "i") },
+              { name: "mingw_abs_path", re: new RegExp(mingwPath, "i") },
+              { name: "release_pass_literal", re: new RegExp(secretLiteral, "i") },
+              { name: "personal_hash", re: new RegExp(personalHash, "i") },
+            ];
+            const binaryExtRe = /\.(png|jpg|jpeg|gif|webp|ico|woff2?|ttf|otf|node|exe|dll|apk|jar|zip|pdf|mp4|wav|so|dylib)$/i;
+
+            const hits = [];
+            for (const file of tracked) {
+              if (binaryExtRe.test(file)) continue;
+              const content = fs.readFileSync(file, "utf8");
+              const lines = content.split(/\r?\n/);
+              for (let idx = 0; idx < lines.length; idx += 1) {
+                const line = lines[idx];
+                if (file === "unit_tests/super_screen/docs_and_local_network.test.js" && line.includes("must not leak")) continue;
+                for (const p of patterns) {
+                  if (p.re.test(line)) {
+                    hits.push(`${file}:${idx + 1} [${p.name}]`);
+                  }
+                }
+              }
+            }
+            if (hits.length > 0) {
+              console.error("Hygiene scan failed:", hits);
+              process.exit(1);
+            }
+            console.log(`Hygiene scan clean across ${tracked.length} tracked files.`);
+          '

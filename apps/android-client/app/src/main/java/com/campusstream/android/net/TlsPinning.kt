@@ -76,6 +76,7 @@ object TlsPinning {
 
     fun buildPinnedClient(
         expectedCertSha256: String?,
+        connectTimeoutMs: Long = 6_000L,
         onObservedFingerprint: (String) -> Unit = {},
     ): OkHttpClient {
         val expected = expectedCertSha256
@@ -109,7 +110,7 @@ object TlsPinning {
             .socketFactory(LowLatencySocketFactory())
             .sslSocketFactory(LowLatencySSLSocketFactory(sslContext.socketFactory), trustManager)
             .hostnameVerifier(HostnameVerifier { _, _ -> true })
-            .connectTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(connectTimeoutMs.coerceIn(1000L, 15_000L), TimeUnit.MILLISECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
             .build()

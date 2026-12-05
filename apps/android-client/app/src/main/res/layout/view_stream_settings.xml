@@ -8,7 +8,7 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="分辨率"
+        android:text="一键画质档位"
         android:textColor="#94A3B8"
         android:textSize="12sp"
         android:textStyle="bold" />
@@ -20,58 +20,50 @@
         android:orientation="horizontal">
 
         <TextView
-            android:id="@+id/opt_res_720p"
+            android:id="@+id/opt_preset_smooth"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="48dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_chip_idle"
             android:gravity="center"
-            android:text="720p"
+            android:lineSpacingExtra="1dp"
+            android:text="省流流畅\n720p60·5M"
             android:textColor="#E2E8F0"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
-            android:id="@+id/opt_res_1080p"
+            android:id="@+id/opt_preset_balanced"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="48dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_chip_idle"
+            android:background="@drawable/bg_chip_active"
             android:gravity="center"
-            android:text="1080p"
-            android:textColor="#E2E8F0"
-            android:textSize="12sp" />
+            android:lineSpacingExtra="1dp"
+            android:text="均衡推荐\n1080p60·12M"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
         <TextView
-            android:id="@+id/opt_res_1440p"
+            android:id="@+id/opt_preset_ultra"
             android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
+            android:layout_height="48dp"
             android:layout_weight="1"
             android:background="@drawable/bg_chip_idle"
             android:gravity="center"
-            android:text="1440p"
+            android:lineSpacingExtra="1dp"
+            android:text="极清高刷\n原屏·25M"
             android:textColor="#E2E8F0"
-            android:textSize="12sp" />
-
-        <TextView
-            android:id="@+id/opt_res_native"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_chip_idle"
-            android:gravity="center"
-            android:text="原生"
-            android:textColor="#E2E8F0"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="目标帧率"
+        android:text="高帧率优先"
         android:textColor="#94A3B8"
         android:textSize="12sp"
         android:textStyle="bold" />
@@ -130,267 +122,11 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="视频码率"
-            android:textColor="#94A3B8"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/txt_bitrate_value"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:text="25 Mbps"
-            android:textColor="#38BDF8"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <SeekBar
-        android:id="@+id/seek_bitrate"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:max="146"
-        android:progress="21" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="视频编码"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/opt_codec_h264"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="H.264"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_codec_hevc"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="H.265"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="码率控制"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/opt_rc_vbr"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="VBR"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_rc_cbr"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="CBR"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="关键帧间隔 GOP"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/opt_gop_1"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="1s"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_gop_3"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="3s"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_gop_5"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="5s"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="UDP FEC 冗余"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/opt_fec_0"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="0%"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_fec_15"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="15%"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-
-                <TextView
-                    android:id="@+id/opt_fec_25"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="25%"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </LinearLayout>
-
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="传输协议"
+        android:text="校园网连接通道"
         android:textColor="#94A3B8"
         android:textSize="12sp"
         android:textStyle="bold" />
@@ -404,193 +140,80 @@
         <TextView
             android:id="@+id/opt_transport_udp"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="36dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/bg_chip_idle"
             android:gravity="center"
-            android:text="UDP + FEC 极速"
+            android:text="校园网直连 (优先 UDP)"
             android:textColor="#E2E8F0"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/opt_transport_wss"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="36dp"
             android:layout_weight="1"
             android:background="@drawable/bg_chip_idle"
             android:gravity="center"
-            android:text="WSS TCP 稳定"
-            android:textColor="#E2E8F0"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="帧同步策略 (Pacing)"
-        android:textColor="#94A3B8"
-        android:textSize="12sp"
-        android:textStyle="bold" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/opt_pacing_smooth"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_chip_idle"
-            android:gravity="center"
-            android:text="流畅 SMOOTH"
-            android:textColor="#E2E8F0"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/opt_pacing_balanced"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_chip_idle"
-            android:gravity="center"
-            android:text="均衡 BALANCED"
-            android:textColor="#E2E8F0"
-            android:textSize="11sp" />
-
-        <TextView
-            android:id="@+id/opt_pacing_immediate"
-            android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_chip_idle"
-            android:gravity="center"
-            android:text="极速 IMMEDIATE"
+            android:text="校园网兼容 (TCP 稳定)"
             android:textColor="#E2E8F0"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <LinearLayout
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_low_latency_hw"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="horizontal">
+        android:layout_marginTop="10dp"
+        android:text="低延迟硬件解码（极速直出画面）"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_fec_protect"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="弱网防卡顿保护（开启无线抗丢包）"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="渲染管线"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_auto_reconnect"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="网络波动断线自动重连"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_mouse_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="虚拟鼠标悬浮按键条"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
-                <TextView
-                    android:id="@+id/opt_renderer_surface"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="Surface"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_auto_follow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="放大时视野自动跟随光标"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
-                <TextView
-                    android:id="@+id/opt_renderer_texture"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="Texture"
-                    android:textColor="#E2E8F0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="HUD 悬浮显示"
-                android:textColor="#94A3B8"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/opt_hud_mini"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="迷你"
-                    android:textColor="#E2E8F0"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/opt_hud_detailed"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_marginEnd="4dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="详细"
-                    android:textColor="#E2E8F0"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/opt_hud_hidden"
-                    android:layout_width="0dp"
-                    android:layout_height="34dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_chip_idle"
-                    android:gravity="center"
-                    android:text="隐藏"
-                    android:textColor="#E2E8F0"
-                    android:textSize="11sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </LinearLayout>
+    <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_haptic"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="按键与快捷键触感震动"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
         <TextView
@@ -653,37 +276,486 @@
         android:max="20"
         android:progress="5" />
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switch_setting_auto_reconnect"
-        android:layout_width="match_parent"
+    <TextView
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="断线自动重连 (最多 5 次)"
-        android:textColor="#E2E8F0"
-        android:textSize="13sp" />
+        android:layout_marginTop="10dp"
+        android:text="延迟与帧率浮窗显示"
+        android:textColor="#94A3B8"
+        android:textSize="12sp"
+        android:textStyle="bold" />
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switch_setting_mouse_bar"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="虚拟鼠标悬浮按键条"
-        android:textColor="#E2E8F0"
-        android:textSize="13sp" />
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switch_setting_auto_follow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="放大时视野自动跟随光标"
-        android:textColor="#E2E8F0"
-        android:textSize="13sp" />
+        <TextView
+            android:id="@+id/opt_hud_mini"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip_idle"
+            android:gravity="center"
+            android:text="简洁"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp" />
 
-    <com.google.android.material.materialswitch.MaterialSwitch
-        android:id="@+id/switch_setting_haptic"
+        <TextView
+            android:id="@+id/opt_hud_detailed"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip_idle"
+            android:gravity="center"
+            android:text="详细"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/opt_hud_hidden"
+            android:layout_width="0dp"
+            android:layout_height="34dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_chip_idle"
+            android:gravity="center"
+            android:text="隐藏"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Collapsible Advanced Parameters -->
+    <TextView
+        android:id="@+id/btn_toggle_advanced_settings"
+        android:layout_width="match_parent"
+        android:layout_height="38dp"
+        android:layout_marginTop="14dp"
+        android:background="@drawable/bg_chip_idle"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="12dp"
+        android:text="▸ 高级参数（分辨率 / 码率 / 编码 / GOP / FEC）"
+        android:textColor="#94A3B8"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <LinearLayout
+        android:id="@+id/layout_advanced_settings"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="按键与快捷键触感震动"
-        android:textColor="#E2E8F0"
-        android:textSize="13sp" />
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="画面分辨率"
+            android:textColor="#94A3B8"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/opt_res_720p"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="720p"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/opt_res_1080p"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="1080p"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/opt_res_1440p"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="1440p"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/opt_res_native"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="原屏"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="视频码率"
+                android:textColor="#94A3B8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_bitrate_value"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="12 Mbps"
+                android:textColor="#38BDF8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <SeekBar
+            android:id="@+id/seek_bitrate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:max="146"
+            android:progress="8" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="视频编码"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/opt_codec_h264"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="H.264"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/opt_codec_hevc"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="H.265"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="码率控制"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/opt_rc_vbr"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="动态 VBR"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/opt_rc_cbr"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="恒定 CBR"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="关键帧间隔 (GOP)"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/opt_gop_1"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="1s"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/opt_gop_3"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="3s"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/opt_gop_5"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="5s"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="弱网纠错冗余 (FEC)"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/opt_fec_0"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="关闭"
+                        android:textColor="#E2E8F0"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/opt_fec_15"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="15%"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/opt_fec_25"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_chip_idle"
+                        android:gravity="center"
+                        android:text="25%"
+                        android:textColor="#E2E8F0"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="画面同步策略"
+            android:textColor="#94A3B8"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/opt_pacing_smooth"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="流畅防抖"
+                android:textColor="#E2E8F0"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/opt_pacing_balanced"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="均衡低延"
+                android:textColor="#E2E8F0"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/opt_pacing_immediate"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="极速直出"
+                android:textColor="#E2E8F0"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="解码渲染模式"
+            android:textColor="#94A3B8"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/opt_renderer_surface"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="硬件直出 (Surface)"
+                android:textColor="#E2E8F0"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/opt_renderer_texture"
+                android:layout_width="0dp"
+                android:layout_height="34dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_chip_idle"
+                android:gravity="center"
+                android:text="兼容渲染 (Texture)"
+                android:textColor="#E2E8F0"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
 
 </LinearLayout>

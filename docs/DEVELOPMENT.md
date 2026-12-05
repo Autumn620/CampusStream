@@ -1,6 +1,6 @@
 # CampusStream Development & Build Guide
 
-This guide covers local development prerequisites, architecture layout, automated tests, and release packaging for **CampusStream `v1.7.0`**.
+This guide covers local development prerequisites, architecture layout, automated tests, and release packaging for **CampusStream `v1.8.0`**.
 
 > **PowerShell ExecutionPolicy Note**: On Windows PowerShell 5.1, always run `npm.cmd` (never bare `npm`) and use `;` instead of `&&` when chaining commands.
 
@@ -60,7 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-client.ps1 --u
 | `network/` | Offline 5-stage physical NIC classifier (`nic_classifier.js`), MinGW64 N-API addon (`win_net_native.cpp`, `IP_UNICAST_IF = 31`), `proxy_guard.js`, 365-day private-CIDR `nameConstraints` CA (`tls_ca.js`), `discovery.js`, `rendezvous.js` |
 | `host-agent/` | `VideoCaptureEngine` (`capture_encode.py` with `ddagrab` + display-wake recovery), `presets.py` / `presets.json`, `audio_capture.py`, `input_win32.py`, `display_win32.py`, `clipboard_win32.py`, `agent.py` (`CRPC` daemon), `campus_host_agent.spec` |
 | `transport/` | `host_daemon.js` (HTTPS/WSS, redacted pre-auth `/api/status`, `disconnectAllClients`), `auth.js` (per-IP exponential lockout, global 15-fail/60s lock, `isWeakPin`, audit callbacks), `protocol.js` (`CR`/`CRCK`/`CRCF`), `udp_media.js`, `ipc_bridge.js` |
-| `apps/windows-desktop/` | Electron desktop app (`main.cjs`, `preload.cjs`, `core_paths.cjs`, `renderer/`, `control_indicator.html`, `build/installer.nsh`) |
+| `apps/windows-desktop/` | Electron desktop app (`main.cjs`, `config_store.cjs`, `autostart_and_firewall.cjs`, `tray_and_overlay.cjs`, `ipc_handlers.cjs`, `preload.cjs`, `core_paths.cjs`, `renderer/`, `build/installer.nsh`) |
 | `apps/android-client/` | Native Kotlin Android client (`OkHttp` pinned TLS, `MediaCodec`, `FramePacer`, `ImeSyncEngine`, `CustomHotkeyStore`, `ZXing` QR) |
 | `client-shared/` | Shared browser `WebCodecs` `OffscreenCanvas` worker, `AudioWorklet` PCM player, HUD, input/clipboard protocol |
 | `client-win/` | Standalone `127.0.0.1` `IP_UNICAST_IF` bridge + Edge/Chrome `--app` viewer |
@@ -106,8 +106,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-host-agent.ps1
 npm.cmd --prefix apps\windows-desktop run smoke
 
 # Full Windows packaging (run scripts/build-host-agent.ps1 first)
-# Produces dist/windows/CampusStream-Setup-1.7.0.exe,
-# dist/windows/CampusStream-1.7.0-win-x64-portable.zip, and win-unpacked/
+# Produces dist/windows/CampusStream-Setup-1.8.0.exe,
+# dist/windows/CampusStream-1.8.0-win-x64-portable.zip, and win-unpacked/
 npm.cmd --prefix apps\windows-desktop run build
 ```
 

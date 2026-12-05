@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('campusDesktop', {
   fixFirewall: () => ipcRenderer.invoke('app:fixFirewall'),
 
   listNics: (opts) => ipcRenderer.invoke('net:listNics', opts || {}),
+  runConnectivityCheck: (opts) => ipcRenderer.invoke('net:runConnectivityCheck', opts || {}),
+  discoverMdns: () => ipcRenderer.invoke('net:discoverMdns'),
+  sendWol: (opts) => ipcRenderer.invoke('net:sendWol', opts || {}),
   parsePairingUri: (rawUri) => ipcRenderer.invoke('client:parseUri', rawUri),
 
   getHostState: () => ipcRenderer.invoke('host:getState'),
@@ -29,6 +32,22 @@ contextBridge.exposeInMainWorld('campusDesktop', {
   setDisplayRefreshRate: (opts) => ipcRenderer.invoke('host:setDisplayRefreshRate', opts || {}),
   startHost: (opts) => ipcRenderer.invoke('host:start', opts || {}),
   stopHost: () => ipcRenderer.invoke('host:stop'),
+
+  getPairCodeInfo: () => ipcRenderer.invoke('host:getPairCodeInfo'),
+  rotatePairCode: () => ipcRenderer.invoke('host:rotatePairCode'),
+  listTrustedDevices: () => ipcRenderer.invoke('host:listTrustedDevices'),
+  revokeTrustedDevice: (deviceId) => ipcRenderer.invoke('host:revokeTrustedDevice', deviceId),
+  getAuditLog: (limit) => ipcRenderer.invoke('host:getAuditLog', limit),
+
+  getPairApprovalState: () => ipcRenderer.invoke('host:getPairApprovalState'),
+  respondPairApproval: (payload) => ipcRenderer.invoke('host:pairApprovalRespond', payload || {}),
+  onPairApprovalPending: (cb) => subscribe('pair:pending', cb),
+
+  getReceiveDir: () => ipcRenderer.invoke('host:getReceiveDir'),
+  openReceiveDir: () => ipcRenderer.invoke('host:openReceiveDir'),
+  listSharedFiles: () => ipcRenderer.invoke('host:listSharedFiles'),
+  addSharedFile: (filePath) => ipcRenderer.invoke('host:addSharedFile', filePath),
+  removeSharedFile: (id) => ipcRenderer.invoke('host:removeSharedFile', id),
 
   getIndicatorState: () => ipcRenderer.invoke('indicator:getState'),
   onIndicatorUpdate: (cb) => subscribe('indicator:update', cb),

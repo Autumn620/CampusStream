@@ -1,6 +1,24 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { AuthManager, generateStrongPin, isWeakPin } from '../../transport/auth.js';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  AuthManager,
+  DEFAULT_PAIR_CODE_TTL_MS,
+  generateStrongPin,
+  isWeakPin,
+} from '../../transport/auth.js';
+import { TrustedDeviceStore } from '../../transport/trusted_devices.js';
+import {
+  createPairingBundle,
+  createPairingBundleV2,
+  isBundleExpired,
+  normalizeMacAddress,
+  parseBundleInput,
+  serializeBundleUri,
+} from '../../network/bundle.js';
 
 describe('transport/auth hardening', () => {
   it('isWeakPin rejects short, repeated, sequential, and common weak PINs while accepting strong PINs', () => {
@@ -188,5 +206,260 @@ describe('transport/auth hardening', () => {
     assert.equal(auth.verifyPin('739184', attackerIp).ok, true);
     const afterSuccess = failRound();
     assert.equal(afterSuccess.retryAfterMs, 30_000);
+  });
+
+  it('rotates 5-minute pairCode, expires after 300s, invalidates after single use, and avoids weak codes', () => {
+    let now = 10_000_000;
+    const events = [];
+    const auth = new AuthManager({
+      pin: '482917',
+      nowFn: () => now,
+      onAuditEvent: (ev) => events.push(ev),
+    });
+
+    assert.equal(DEFAULT_PAIR_CODE_TTL_MS, 300_000);
+    const info1 = auth.getPairCodeInfo();
+    assert.match(info1.pairCode, /^\d{6}$/);
+    assert.equal(isWeakPin(info1.pairCode), false);
+    assert.equal(info1.expiresAtMs, now + 300_000);
+    assert.equal(info1.remainingMs, 300_000);
+
+    // Advance 200s -> still valid
+    now += 200_000;
+    assert.equal(auth.getPairCodeInfo().remainingMs, 100_000);
+
+    // Single-use verification succeeds and immediately rotates to a fresh strong code
+    const v1 = auth.verifyPairCode(info1.pairCode, '10.21.35.10', {
+      clientType: 'android',
+      clientName: 'Phone-A',
+    });
+    assert.equal(v1.ok, true);
+    assert.equal(v1.statusCode, 200);
+
+    const info2 = auth.getPairCodeInfo();
+    assert.notEqual(info2.pairCode, info1.pairCode);
+    assert.equal(isWeakPin(info2.pairCode), false);
+    assert.equal(info2.remainingMs, 300_000);
+
+    // Replaying old single-use pairCode fails
+    const replay = auth.verifyPairCode(info1.pairCode, '10.21.35.11');
+    assert.equal(replay.ok, false);
+    assert.equal(replay.statusCode, 401);
+    assert.equal(replay.error, 'ERR_INVALID_PAIR_CODE');
+
+    // Manual rotatePairCode produces new strong code
+    const info3 = auth.rotatePairCode();
+    assert.notEqual(info3.pairCode, info2.pairCode);
+    assert.equal(isWeakPin(info3.pairCode), false);
+
+    // Advance 300s -> expires with ERR_PAIR_CODE_EXPIRED
+    now += 300_000;
+    assert.equal(auth.getPairCodeInfo().remainingMs, 0);
+    const expired = auth.verifyPairCode(info3.pairCode, '10.21.35.12');
+    assert.equal(expired.ok, false);
+    assert.equal(expired.statusCode, 401);
+    assert.equal(expired.error, 'ERR_PAIR_CODE_EXPIRED');
+
+    // autoRotateIfExpired refreshes cleanly when requested by host UI
+    const info4 = auth.getPairCodeInfo({ autoRotateIfExpired: true });
+    assert.notEqual(info4.pairCode, info3.pairCode);
+    assert.equal(info4.remainingMs, 300_000);
+
+    // authenticatePairCode issues a valid session and consumes the pairCode
+    const authRes = auth.authenticatePairCode(info4.pairCode, '10.21.35.13', {
+      clientType: 'android',
+      clientName: 'Phone-B',
+    });
+    assert.equal(authRes.ok, true);
+    assert.ok(authRes.sessionToken);
+    assert.ok(auth.validateToken(authRes.sessionToken));
+
+    // Audit events must NEVER leak raw PIN, pairCode, or sessionToken
+    const serialized = JSON.stringify(events);
+    for (const secret of [
+      '482917',
+      info1.pairCode,
+      info2.pairCode,
+      info3.pairCode,
+      info4.pairCode,
+      authRes.sessionToken,
+    ]) {
+      assert.equal(serialized.includes(secret), false, `Audit leaked secret ${secret}`);
+    }
+  });
+
+  it('disables fixed PIN when allowUnattendedFixedPin=false while supporting pairCode and trustedDeviceStore', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'campus-auth-trust-'));
+    let now = 50_000_000;
+    const events = [];
+
+    try {
+      const store = new TrustedDeviceStore({
+        filePath: path.join(tmpDir, 'trusted_devices.json'),
+        nowFn: () => now,
+      });
+      const auth = new AuthManager({
+        pin: '482917',
+        allowUnattendedFixedPin: false,
+        trustedDeviceStore: store,
+        nowFn: () => now,
+        onAuditEvent: (ev) => events.push(ev),
+      });
+
+      assert.equal(auth.isUnattendedFixedPinAllowed(), false);
+
+      // Fixed PIN MUST return 403 ERR_FIXED_PIN_DISABLED
+      const pinTry = auth.verifyPin('482917', '10.21.5.10');
+      assert.equal(pinTry.ok, false);
+      assert.equal(pinTry.statusCode, 403);
+      assert.equal(pinTry.error, 'ERR_FIXED_PIN_DISABLED');
+
+      const loginTry = auth.authenticatePin('482917', '10.21.5.10');
+      assert.equal(loginTry.ok, false);
+      assert.equal(loginTry.statusCode, 403);
+      assert.equal(loginTry.error, 'ERR_FIXED_PIN_DISABLED');
+
+      // Issue trusted device -> authenticateDeviceToken issues WS/Bearer session cleanly
+      const issued = store.issueDevice({
+        deviceId: 'dev-trusted-1',
+        deviceName: 'Pixel-Test',
+        deviceType: 'android',
+        remoteIp: '10.21.5.20',
+        hostId: 'host-1',
+      });
+
+      const tokAuth = auth.authenticateDeviceToken(
+        issued.deviceId,
+        issued.deviceToken,
+        '10.21.5.21',
+        { clientType: 'android', clientName: 'Pixel-Test' }
+      );
+      assert.equal(tokAuth.ok, true);
+      assert.equal(tokAuth.statusCode, 200);
+      assert.ok(tokAuth.sessionToken);
+      assert.equal(tokAuth.session.deviceId, 'dev-trusted-1');
+      assert.equal(store.getDevice('dev-trusted-1')?.lastIp, '10.21.5.21');
+
+      // Revoking device + its sessions prevents reuse with 403 ERR_DEVICE_REVOKED
+      store.revokeDevice('dev-trusted-1');
+      const revokedTokens = auth.revokeDeviceSessions('dev-trusted-1');
+      assert.deepEqual(revokedTokens, [tokAuth.sessionToken]);
+      assert.equal(auth.validateToken(tokAuth.sessionToken), null);
+
+      const postRevoke = auth.authenticateDeviceToken(
+        issued.deviceId,
+        issued.deviceToken,
+        '10.21.5.21'
+      );
+      assert.equal(postRevoke.ok, false);
+      assert.equal(postRevoke.statusCode, 403);
+      assert.equal(postRevoke.error, 'ERR_DEVICE_REVOKED');
+
+      // Wrong device token triggers brute-force lockout protection
+      for (let i = 0; i < 4; i += 1) {
+        const bad = auth.authenticateDeviceToken('dev-trusted-1', 'bad-tok', '10.21.5.99');
+        assert.equal(bad.statusCode, 401);
+        assert.equal(bad.error, 'ERR_INVALID_DEVICE_TOKEN');
+      }
+      const locked = auth.authenticateDeviceToken('dev-trusted-1', 'bad-tok', '10.21.5.99');
+      assert.equal(locked.statusCode, 429);
+      assert.equal(locked.error, 'ERR_AUTH_LOCKED');
+
+      // Toggling allowUnattendedFixedPin back on allows fixed PIN again
+      auth.setAllowUnattendedFixedPin(true);
+      assert.equal(auth.verifyPin('482917', '10.21.5.10').ok, true);
+
+      // Audit must never leak deviceToken or sessionToken
+      const serialized = JSON.stringify(events);
+      assert.equal(serialized.includes(issued.deviceToken), false);
+      assert.equal(serialized.includes(tokAuth.sessionToken), false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports campusrdp://v2/... pairing bundles with mac, pairCode, and expiresAt while keeping v1 intact', () => {
+    const sampleSha = crypto.createHash('sha256').update('v2-cert').digest('hex');
+    const exp = 1_800_000_300_000;
+    const bundleV2 = createPairingBundleV2({
+      hostId: 'host-dorm-9',
+      hostName: 'DORM-DESKTOP',
+      nics: [
+        {
+          ifIndex: 8,
+          ipv4: '10.21.35.181',
+          linkSpeedMbps: 1000,
+          isWireless: false,
+          mac: 'aa-bb-cc-dd-ee-ff',
+        },
+        {
+          ifIndex: 63,
+          ipv4: '198.18.0.1',
+          linkSpeedMbps: 100000,
+          description: 'Meta Tunnel',
+          mac: '11-22-33-44-55-66',
+        },
+      ],
+      httpsPort: 48443,
+      udpPort: 48444,
+      pairCode: '739184',
+      expiresAt: exp,
+      certSha256: sampleSha,
+    });
+
+    assert.deepEqual(bundleV2, {
+      v: 2,
+      hostId: 'host-dorm-9',
+      hostName: 'DORM-DESKTOP',
+      endpoints: [
+        {
+          ip: '10.21.35.181',
+          httpsPort: 48443,
+          udpPort: 48444,
+          ifIndex: 8,
+          linkSpeedMbps: 1000,
+          kind: 'ethernet',
+        },
+      ],
+      httpsPort: 48443,
+      udpPort: 48444,
+      certSha256: sampleSha,
+      pairCode: '739184',
+      expiresAt: exp,
+      mac: 'AA:BB:CC:DD:EE:FF',
+    });
+
+    const uriV2 = serializeBundleUri(bundleV2);
+    assert.ok(uriV2.startsWith('campusrdp://v2/'));
+    assert.deepEqual(parseBundleInput(uriV2), bundleV2);
+
+    const connectUriV2 = `campusrdp://v2/connect?d=${uriV2.slice('campusrdp://v2/'.length)}`;
+    assert.deepEqual(parseBundleInput(connectUriV2), bundleV2);
+
+    assert.equal(isBundleExpired(bundleV2, exp - 1), false);
+    assert.equal(isBundleExpired(bundleV2, exp), true);
+    assert.throws(
+      () => parseBundleInput(uriV2, { rejectExpired: true, nowMs: exp }),
+      (err) => err.code === 'ERR_BUNDLE_EXPIRED'
+    );
+
+    // Rejects version mismatch (v1 URI wrapping v2 payload)
+    const fakeV1Uri = `campusrdp://v1/${uriV2.slice('campusrdp://v2/'.length)}`;
+    assert.throws(() => parseBundleInput(fakeV1Uri), (err) => err.code === 'ERR_INVALID_BUNDLE');
+
+    // Rejects invalid MAC format
+    assert.throws(() => normalizeMacAddress('not-a-mac'), (err) => err.code === 'ERR_INVALID_BUNDLE');
+    assert.equal(normalizeMacAddress(null), null);
+
+    // v1 still defaults cleanly when v/pairCode are omitted
+    const bundleV1 = createPairingBundle({
+      hostId: 'h1',
+      hostName: 'H1',
+      nics: [{ ifIndex: 8, ipv4: '10.21.35.181', linkSpeedMbps: 100 }],
+      pin: '482917',
+      certSha256: sampleSha,
+    });
+    assert.equal(bundleV1.v, 1);
+    assert.ok(serializeBundleUri(bundleV1).startsWith('campusrdp://v1/'));
   });
 });

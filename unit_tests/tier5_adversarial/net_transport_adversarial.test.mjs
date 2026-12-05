@@ -775,31 +775,35 @@ describe('Tier 5 Adversarial Hardening: Network, Transport, Benchmarks, Super-Sc
       ['super-screen/evaluate_superscreen.js', '--testpattern-sec', ''],
     ];
 
-    for (const args of jsCases) {
-      let exitCode = 0;
-      try {
-        await execFileAsync(process.execPath, args, { timeout: 3000 });
-      } catch (err) {
-        exitCode = err.code ?? 1;
-      }
-      assert.notEqual(exitCode, 0, `Expected non-zero exit for: ${args.join(' ')}`);
-    }
-
-    const pyExe = path.join(process.cwd(), '.venv', 'Scripts', 'python.exe');
-    if (fs.existsSync(pyExe)) {
-      for (const pyArgs of [
-        ['super-screen/evaluate_superscreen.py', '--duration', 'NaN'],
-        ['super-screen/evaluate_superscreen.py', '--duration', '-5'],
-        ['super-screen/evaluate_superscreen.py', '--testpattern-sec', '0'],
-      ]) {
+    await Promise.all(
+      jsCases.map(async (args) => {
         let exitCode = 0;
         try {
-          await execFileAsync(pyExe, pyArgs, { timeout: 3000 });
+          await execFileAsync(process.execPath, args, { timeout: 3000 });
         } catch (err) {
           exitCode = err.code ?? 1;
         }
-        assert.notEqual(exitCode, 0, `Expected non-zero exit for: ${pyArgs.join(' ')}`);
-      }
+        assert.notEqual(exitCode, 0, `Expected non-zero exit for: ${args.join(' ')}`);
+      })
+    );
+
+    const pyExe = path.join(process.cwd(), '.venv', 'Scripts', 'python.exe');
+    if (fs.existsSync(pyExe)) {
+      await Promise.all(
+        [
+          ['super-screen/evaluate_superscreen.py', '--duration', 'NaN'],
+          ['super-screen/evaluate_superscreen.py', '--duration', '-5'],
+          ['super-screen/evaluate_superscreen.py', '--testpattern-sec', '0'],
+        ].map(async (pyArgs) => {
+          let exitCode = 0;
+          try {
+            await execFileAsync(pyExe, pyArgs, { timeout: 3000 });
+          } catch (err) {
+            exitCode = err.code ?? 1;
+          }
+          assert.notEqual(exitCode, 0, `Expected non-zero exit for: ${pyArgs.join(' ')}`);
+        })
+      );
     }
   });
 

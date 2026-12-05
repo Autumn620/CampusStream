@@ -44,6 +44,8 @@
   <main class="win-stage" data-testid="win-stage">
     <canvas id="remote-canvas" data-testid="remote-canvas" tabindex="0"></canvas>
     <div id="hud-root" class="win-hud-root"></div>
+    <div class="win-fs-hint" data-testid="win-fs-hint" hidden></div>
+    <div class="win-drop-overlay" data-testid="win-drop-overlay" hidden>松开鼠标上传文件至被控电脑 Downloads\CampusStream-Received</div>
     <div class="win-host-banner" data-testid="win-host-banner" data-tone="warn" role="status" hidden>
       <span class="win-host-banner-icon" data-testid="win-host-banner-icon">🛡️</span>
       <span class="win-host-banner-text" data-testid="win-host-banner-text"></span>
@@ -241,12 +243,17 @@
       </section>
 
       <section class="win-drawer-section">
-        <div class="win-section-title">剪贴板同步</div>
+        <div class="win-section-title">剪贴板与局域网传文件</div>
         <textarea class="win-drawer-textarea" data-testid="drawer-clipboard-text" rows="2" placeholder="输入文本发送至被控端，或从被控端拉取剪贴板"></textarea>
         <div class="win-drawer-row">
           <button type="button" class="cs-btn" data-testid="drawer-btn-clip-pull">拉取被控端</button>
           <button type="button" class="cs-btn cs-btn-primary" data-testid="drawer-btn-clip-push">发送到被控端</button>
           <span class="win-drawer-hint" data-testid="drawer-clipboard-msg"></span>
+        </div>
+        <div class="win-drawer-row">
+          <button type="button" class="cs-btn" data-testid="btn-send-file">发送文件到电脑</button>
+          <input type="file" data-testid="file-upload-input" hidden />
+          <span class="win-drawer-hint" data-testid="file-upload-status">支持直接拖拽文件到控制画面发送</span>
         </div>
       </section>
 
@@ -335,6 +342,14 @@
               <option value="hidden">Hidden (完全隐藏)</option>
             </select>
           </label>
+
+          <label class="win-drawer-field win-span-2">
+            <span>控制快捷键前缀</span>
+            <select data-testid="setting-shortcut-prefix">
+              <option value="ctrl_alt_shift">Ctrl+Alt+Shift+（默认推荐，防 IDE 冲突）</option>
+              <option value="alt_shift">Alt+Shift+（兼容旧版习惯）</option>
+            </select>
+          </label>
         </div>
 
         <div class="win-drawer-footer-actions">
@@ -349,13 +364,13 @@
     <form method="dialog" class="win-modal-form" data-testid="connect-form">
       <h2>Connect to CampusStream Host</h2>
       <label>
-        Pairing URI (`campusrdp://v1/...`)
-        <input type="text" name="uri" data-testid="input-uri" placeholder="campusrdp://v1/..." />
+        配对链接 (`campusrdp://v2/...` 或 `v1/...`)
+        <input type="text" name="uri" data-testid="input-uri" placeholder="campusrdp://v2/..." />
       </label>
       <div class="win-form-grid">
         <label>Host IP <input type="text" name="host" data-testid="input-host" placeholder="10.21.35.181" /></label>
         <label>HTTPS Port <input type="number" name="port" data-testid="input-port" value="48443" /></label>
-        <label>PIN <input type="text" name="pin" data-testid="input-pin" placeholder="123456" /></label>
+        <label>配对码 / PIN <input type="text" name="pin" data-testid="input-pin" placeholder="6位数字配对码" /></label>
         <label>Transport
           <select name="transport" data-testid="input-transport">
             <option value="auto">Auto (UDP preferred)</option>

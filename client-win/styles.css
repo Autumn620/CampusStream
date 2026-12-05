@@ -835,3 +835,35 @@ textarea:focus {
   color: #fca5a5;
   font-size: 12px;
 }
+
+.win-fs-hint {
+  position: fixed;
+  top: 42px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 46;
+  background: rgba(11, 17, 32, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.win-drop-overlay {
+  position: absolute;
+  inset: 16px;
+  z-index: 44;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: rgba(9, 13, 22, 0.78);
+  color: #bae6fd;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 700;
+  pointer-events: none;
+}

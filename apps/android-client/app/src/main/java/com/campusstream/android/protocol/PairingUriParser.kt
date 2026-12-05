@@ -1,5 +1,6 @@
 package com.campusstream.android.protocol
 
+import com.campusstream.android.storage.DeviceStore
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -15,12 +16,27 @@ data class PairingEndpoint(
 )
 
 data class PairingBundle(
+    val version: Int = 1,
     val hostId: String,
     val hostName: String,
     val pin: String,
+    val pairCode: String = "",
+    val mode: String = "pin",
+    val expiresAt: Long = 0L,
+    val mac: String = "",
     val certSha256: String,
     val endpoints: List<PairingEndpoint>,
-)
+) {
+    val authCredential: String
+        get() = pairCode.ifBlank { pin }
+
+    val isV2Pair: Boolean
+        get() = version >= 2
+
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return expiresAt > 0L && nowMs > expiresAt
+    }
+}
 
 object PairingUriParser {
 
@@ -42,41 +58,62 @@ object PairingUriParser {
         val trimmed = rawInput.trim()
         require(trimmed.isNotEmpty()) { "配对信息不能为空" }
 
+        var expectedUriVersion: Int? = null
         val jsonStr: String = when {
+            trimmed.startsWith("campusrdp://v2/connect?") -> {
+                expectedUriVersion = 2
+                extractQueryPayload(trimmed)
+            }
+
+            trimmed.startsWith("campusrdp://v2/") -> {
+                expectedUriVersion = 2
+                val b64 = trimmed.removePrefix("campusrdp://v2/").trim()
+                require(b64.isNotEmpty()) { "campusrdp://v2 URI 为空" }
+                decodeBase64UrlToUtf8(b64)
+            }
+
             trimmed.startsWith("campusrdp://v1/connect?") -> {
-                val query = trimmed.substringAfter("?")
-                val dParam = query.split('&')
-                    .mapNotNull { pair ->
-                        val idx = pair.indexOf('=')
-                        if (idx > 0 && pair.substring(0, idx) == "d") {
-                            URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
-                        } else null
-                    }
-                    .firstOrNull() ?: throw IllegalArgumentException("campusrdp URI 缺少参数 d")
-                decodeBase64UrlToUtf8(dParam)
+                expectedUriVersion = 1
+                extractQueryPayload(trimmed)
             }
 
             trimmed.startsWith("campusrdp://v1/") -> {
+                expectedUriVersion = 1
                 val b64 = trimmed.removePrefix("campusrdp://v1/").trim()
-                require(b64.isNotEmpty()) { "campusrdp URI 为空" }
+                require(b64.isNotEmpty()) { "campusrdp://v1 URI 为空" }
                 decodeBase64UrlToUtf8(b64)
             }
 
             trimmed.startsWith("{") -> trimmed
 
-            else -> throw IllegalArgumentException("不支持的配对格式，应以 campusrdp://v1/ 开头")
+            else -> throw IllegalArgumentException("不支持的配对格式，应以 campusrdp://v2/ 或 campusrdp://v1/ 开头")
         }
 
         val obj = JSONObject(jsonStr)
         val ver = obj.optInt("v", 0)
-        require(ver == 1) { "不支持的配对协议版本: $ver" }
+        require(ver == 1 || ver == 2) { "不支持的配对协议版本: $ver" }
+        if (expectedUriVersion != null) {
+            require(ver == expectedUriVersion) { "配对链接版本不一致: URI 为 v$expectedUriVersion，载荷为 v$ver" }
+        }
 
-        val hostId = obj.optString("hostId", "")
-        val hostName = obj.optString("hostName", "").ifEmpty { hostId }
-        val pin = obj.optString("pin", "")
-        require(pin.length >= 4) { "配对链接缺少有效 PIN" }
+        val hostId = obj.optNonNullString("hostId")
+        val hostName = obj.optNonNullString("hostName").ifEmpty { hostId }
+        val rawPairCode = obj.optNonNullString("pairCode")
+        val rawPin = obj.optNonNullString("pin")
+        val effectiveCode = if (ver == 2) rawPairCode.ifEmpty { rawPin } else rawPin.ifEmpty { rawPairCode }
+        require(effectiveCode.length >= 4) {
+            if (ver == 2) "配对链接缺少有效配对码 (pairCode)" else "配对链接缺少有效 PIN"
+        }
 
-        val certSha256 = obj.optString("certSha256", "")
+        val mode = obj.optNonNullString("mode").ifEmpty { if (ver == 2) "pair" else "pin" }
+        val expiresAt = when {
+            !obj.isNull("expiresAt") -> obj.optLong("expiresAt", 0L)
+            !obj.isNull("expiresAtMs") -> obj.optLong("expiresAtMs", 0L)
+            else -> 0L
+        }.coerceAtLeast(0L)
+        val mac = DeviceStore.normalizeMacOrEmpty(obj.optNonNullString("mac"))
+
+        val certSha256 = obj.optNonNullString("certSha256")
             .replace(":", "")
             .trim()
             .lowercase()
@@ -84,16 +121,19 @@ object PairingUriParser {
             "证书指纹 certSha256 格式无效"
         }
 
+        val topHttpsPort = obj.optInt("httpsPort", 48443).takeIf { it in 1..65535 } ?: 48443
+        val topUdpPort = obj.optInt("udpPort", 48444).takeIf { it in 1..65535 } ?: 48444
+
         val epsArr = obj.optJSONArray("endpoints")
             ?: throw IllegalArgumentException("配对链接缺少 endpoints")
 
         val endpoints = mutableListOf<PairingEndpoint>()
         for (i in 0 until epsArr.length()) {
             val ep = epsArr.optJSONObject(i) ?: continue
-            val ip = ep.optString("ip", ep.optString("ipv4", "")).trim()
+            val ip = ep.optNonNullString("ip").ifEmpty { ep.optNonNullString("ipv4") }
             if (ip.isEmpty() || isDisallowedCampusIp(ip)) continue
-            val httpsPort = ep.optInt("httpsPort", 48443)
-            val udpPort = ep.optInt("udpPort", 48444)
+            val httpsPort = ep.optInt("httpsPort", topHttpsPort)
+            val udpPort = ep.optInt("udpPort", topUdpPort)
             if (httpsPort !in 1..65535 || udpPort !in 1..65535) continue
             endpoints.add(
                 PairingEndpoint(
@@ -102,7 +142,7 @@ object PairingUriParser {
                     udpPort = udpPort,
                     ifIndex = ep.optInt("ifIndex", 0),
                     linkSpeedMbps = ep.optInt("linkSpeedMbps", 0),
-                    kind = ep.optString("kind", "lan"),
+                    kind = ep.optNonNullString("kind", "lan"),
                 )
             )
         }
@@ -112,12 +152,35 @@ object PairingUriParser {
         }
 
         return PairingBundle(
+            version = ver,
             hostId = hostId.ifEmpty { endpoints.first().ip },
             hostName = hostName.ifEmpty { endpoints.first().ip },
-            pin = pin,
+            pin = rawPin.ifEmpty { effectiveCode },
+            pairCode = rawPairCode,
+            mode = mode,
+            expiresAt = expiresAt,
+            mac = mac,
             certSha256 = certSha256,
             endpoints = endpoints,
         )
+    }
+
+    private fun JSONObject.optNonNullString(key: String, fallback: String = ""): String {
+        if (!has(key) || isNull(key)) return fallback
+        return optString(key, fallback).trim()
+    }
+
+    private fun extractQueryPayload(uri: String): String {
+        val query = uri.substringAfter("?")
+        val dParam = query.split('&')
+            .mapNotNull { pair ->
+                val idx = pair.indexOf('=')
+                if (idx > 0 && pair.substring(0, idx) == "d") {
+                    URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
+                } else null
+            }
+            .firstOrNull() ?: throw IllegalArgumentException("campusrdp URI 缺少参数 d")
+        return decodeBase64UrlToUtf8(dParam)
     }
 
     private fun decodeBase64UrlToUtf8(input: String): String {

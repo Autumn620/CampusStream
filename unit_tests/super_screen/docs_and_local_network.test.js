@@ -16,7 +16,7 @@ test('Documentation and OSS attribution deliverables exist with required coverag
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   const readmeLines = readme.split(/\r?\n/).length;
   assert.ok(readmeLines >= 140 && readmeLines <= 240, `Expected concise README.md (~160-220 lines), got ${readmeLines}`);
-  assert.match(readme, /CampusStream-Setup-1\.7\.0\.exe/);
+  assert.match(readme, /CampusStream-Setup-1\.8\.0\.exe/);
   assert.match(readme, /CampusStream-android\.apk/);
   assert.match(readme, /campusrdp:\/\//);
   assert.match(readme, /\/ca\.crt/);
@@ -111,7 +111,7 @@ test('M5 code and scripts contain zero public IP curl or external internet laten
 
 test('package.json preserves all M1-M4 scripts and adds only test:super-screen and eval:superscreen', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, '1.7.0');
+  assert.equal(pkg.version, '1.8.0');
   assert.equal(/C:\\mingw64/i.test(pkg.scripts['build:native']), false, 'build:native must not hardcode C:\\mingw64');
   const expectedM1ToM4 = [
     'build:native',

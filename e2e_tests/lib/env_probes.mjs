@@ -28,6 +28,7 @@ export const WORKSPACE_BASELINE_ENTRIES = Object.freeze([
 
 const ALLOWED_TOP_LEVEL_ENTRIES = new Set([
   '.git',
+  '.github',
   '.gitignore',
   '.pytest_cache',
   '.venv',

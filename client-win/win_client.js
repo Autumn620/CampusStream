@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -338,6 +339,7 @@ export function createWinClient(options = {}) {
   const allowLoopback = Boolean(options.allowLoopback);
   const allowCgnat = Boolean(options.allowCgnat);
   const allowWan = Boolean(options.allowWan);
+  const allowCampusVpn = Boolean(options.allowCampusVpn);
   const bindHost =
     options.bind !== undefined && options.bind !== null ? String(options.bind).trim() : '127.0.0.1';
   if (!['127.0.0.1', 'localhost', '::1'].includes(bindHost)) {
@@ -414,6 +416,7 @@ export function createWinClient(options = {}) {
       allowLoopback,
       allowCgnat,
       allowWan,
+      allowCampusVpn,
       sortMode: mode === 'throughput' ? 'throughput' : 'balanced',
     });
   }
@@ -511,8 +514,12 @@ export function createWinClient(options = {}) {
 
   async function resolveConnectTarget(cfg) {
     let pin = cfg.pin ?? '';
+    let pairCode = cfg.pairCode ?? '';
+    const deviceId = cfg.deviceId ?? options.deviceId ?? '';
+    const deviceToken = cfg.deviceToken ?? options.deviceToken ?? '';
+    let mac = cfg.mac ?? options.mac ?? '';
     let expectedCertSha256 = cfg.certSha256 || null;
-    let hostId = null;
+    let hostId = cfg.hostId || null;
     let hostName = null;
     let endpoints = [];
 
@@ -525,9 +532,11 @@ export function createWinClient(options = {}) {
         throw err;
       }
       endpoints = bundle.endpoints;
-      pin = pin || bundle.pin;
+      pin = pin || bundle.pin || '';
+      pairCode = pairCode || bundle.pairCode || '';
+      mac = mac || bundle.mac || '';
       expectedCertSha256 = expectedCertSha256 || bundle.certSha256;
-      hostId = bundle.hostId;
+      hostId = hostId || bundle.hostId;
       hostName = bundle.hostName;
     } else if (cfg.rendezvous && cfg.room) {
       const guard = createProxyAndRouteGuard({ allowLoopback, allowCgnat, allowWan });
@@ -629,17 +638,35 @@ export function createWinClient(options = {}) {
     }
 
     const pinStr = String(pin ?? '').trim();
-    if (!pinStr) {
-      const err = new Error('PIN is required');
+    const pairCodeStr = String(pairCode ?? '').trim();
+    const deviceIdStr = String(deviceId ?? '').trim();
+    const deviceTokenStr = String(deviceToken ?? '').trim();
+    if (!pinStr && !pairCodeStr && !(deviceIdStr && deviceTokenStr)) {
+      const err = new Error('PIN, pairCode, or trusted deviceToken is required');
       err.status = 400;
       err.code = 'ERR_INVALID_PIN';
       throw err;
     }
 
-    return { endpoints, pin: pinStr, expectedCertSha256, hostId, hostName };
+    return {
+      endpoints,
+      pin: pinStr,
+      pairCode: pairCodeStr,
+      deviceId: deviceIdStr,
+      deviceToken: deviceTokenStr,
+      expectedCertSha256,
+      hostId,
+      hostName,
+      mac: String(mac || '').trim(),
+    };
   }
 
-  async function openPinnedRemoteWs(targetIp, httpsPort, agents, { pin, mediaTransport }) {
+  async function openPinnedRemoteWs(
+    targetIp,
+    httpsPort,
+    agents,
+    { pin, pairCode, deviceId, deviceToken, mediaTransport }
+  ) {
     if (stopping) {
       throw makeStoppedError();
     }
@@ -667,6 +694,22 @@ export function createWinClient(options = {}) {
         ws.removeListener('message', onMessage);
       };
 
+      const onTimeout = () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          ws.on('error', () => {});
+          reject(new Error('Remote WebSocket auth timeout'));
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      let timer = setTimeout(onTimeout, pairCode ? 35000 : 8000);
+
       abort = () => {
         if (!settled) {
           clearTimeout(timer);
@@ -683,20 +726,6 @@ export function createWinClient(options = {}) {
         }
       };
       connectAbortFn = abort;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          ws.on('error', () => {});
-          reject(new Error('Remote WebSocket auth timeout'));
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
-        }
-      }, 8000);
 
       const onError = (err) => {
         if (!settled) {
@@ -719,16 +748,18 @@ export function createWinClient(options = {}) {
       };
 
       const onOpen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'auth',
-            pin,
-            clientType: 'win',
-            clientName: os.hostname(),
-            mediaTransport,
-            mediaFecPercent: fecPercent,
-          })
-        );
+        const authFrame = {
+          type: 'auth',
+          clientType: 'win',
+          clientName: os.hostname(),
+          mediaTransport,
+          mediaFecPercent: fecPercent,
+        };
+        if (pin) authFrame.pin = pin;
+        if (pairCode) authFrame.pairCode = pairCode;
+        if (deviceId) authFrame.deviceId = deviceId;
+        if (deviceToken) authFrame.deviceToken = deviceToken;
+        ws.send(JSON.stringify(authFrame));
       };
 
       const onMessage = (data, isBinary) => {
@@ -740,6 +771,21 @@ export function createWinClient(options = {}) {
           return;
         }
         if (!isPlainObject(msg)) return;
+        if ((msg.type === 'pair_pending' || (msg.type === 'status' && msg.statusType === 'PAIRING_PENDING')) && !settled) {
+          clearTimeout(timer);
+          const pendingMs = (Number(msg.timeoutMs || msg.detail?.timeoutMs) || 30000) + 5000;
+          timer = setTimeout(onTimeout, pendingMs);
+          forwardControlToLocalBrowsers({
+            type: 'status',
+            statusType: 'PAIRING_PENDING',
+            detail: {
+              requestId: msg.requestId || msg.detail?.requestId || null,
+              deviceId: msg.deviceId || msg.detail?.deviceId || null,
+              timeoutMs: msg.timeoutMs || msg.detail?.timeoutMs || 30000,
+            },
+          });
+          return;
+        }
         if (msg.type === 'auth_ok' && !settled) {
           clearTimeout(timer);
           settled = true;
@@ -765,7 +811,9 @@ export function createWinClient(options = {}) {
           }
           const err = new Error(msg.message || msg.code || 'Authentication failed');
           err.code = msg.code || 'ERR_INVALID_PIN';
-          err.status = msg.code === 'ERR_AUTH_LOCKED' ? 429 : 400;
+          err.status = msg.code === 'ERR_AUTH_LOCKED'
+            ? 429
+            : (msg.code === 'DEVICE_REVOKED' || msg.code === 'ERR_DEVICE_REVOKED' ? 403 : 400);
           reject(err);
         }
       };
@@ -797,6 +845,9 @@ export function createWinClient(options = {}) {
   }
 
   function wireRemoteWsEvents(ws, wsConn = null) {
+    let disconnectReason = null;
+    let disconnectDetailMessage = null;
+
     ws.on('error', (err) => {
       if (remoteWs === ws && !stopping) {
         lastError = err?.message || String(err);
@@ -838,13 +889,32 @@ export function createWinClient(options = {}) {
       } else if (msg.type === 'udp_registered') {
         activeTransport = 'udp';
         if (authOkPayload) authOkPayload.mediaTransport = 'udp';
+      } else if (msg.type === 'status' && (msg.statusType === 'SESSION_TERMINATED' || msg.statusType === 'DISCONNECT_REASON' || msg.reason)) {
+        disconnectReason = msg.reason || msg.detail?.reason || disconnectReason;
+        disconnectDetailMessage = msg.detail?.message || msg.message || disconnectDetailMessage;
+      } else if (msg.type === 'session_terminated') {
+        disconnectReason = msg.reason || 'HOST_STOPPED';
+        disconnectDetailMessage = msg.message || disconnectDetailMessage;
+        forwardControlToLocalBrowsers({
+          type: 'status',
+          statusType: 'SESSION_TERMINATED',
+          reason: disconnectReason,
+          detail: { reason: disconnectReason, message: disconnectDetailMessage || '' },
+        });
+        return;
       }
 
       forwardControlToLocalBrowsers(msg);
     });
 
-    ws.on('close', () => {
+    ws.on('close', (_code, reasonBuf) => {
       if (remoteWs === ws && !stopping) {
+        const closeText = String(reasonBuf || '').trim();
+        const knownReason = disconnectReason || (
+          ['HOST_STOPPED', 'KICKED_BY_HOST', 'DEVICE_REVOKED', 'ERR_DEVICE_REVOKED', 'AUTH_LOCKED', 'HOST_SLEEP', 'UDP_BLOCKED'].includes(closeText)
+            ? closeText
+            : null
+        );
         connected = false;
         activeTransport = null;
         if (udpKeepaliveTimer) {
@@ -854,7 +924,11 @@ export function createWinClient(options = {}) {
         forwardControlToLocalBrowsers({
           type: 'status',
           statusType: 'HOST_DISCONNECTED',
-          detail: { message: 'Remote host connection closed' },
+          ...(knownReason ? { reason: knownReason } : {}),
+          detail: {
+            message: disconnectDetailMessage || 'Remote host connection closed',
+            ...(knownReason ? { reason: knownReason } : {}),
+          },
         });
       }
     });
@@ -1000,7 +1074,7 @@ export function createWinClient(options = {}) {
           return { ...ep, ifIndex: probeKey, __origEp: ep, __localNic: nic };
         });
 
-        const probeRes = await probeAndSelectBestEndpoint(probeEndpoints, {
+        let probeRes = await probeAndSelectBestEndpoint(probeEndpoints, {
           mode,
           pinByIfIndex: true,
           localAddressByIfIndex,
@@ -1010,6 +1084,66 @@ export function createWinClient(options = {}) {
           allowCgnat,
           allowWan,
         });
+        if (stopping) throw makeStoppedError();
+
+        if (
+          !probeRes.selected &&
+          !probeRes.diagnostics?.hasCertMismatch &&
+          target.hostId &&
+          target.expectedCertSha256 &&
+          cfg.allowMdnsRecovery !== false
+        ) {
+          const recMdns = createMdnsService({
+            nics: nicSnap.valid,
+            allowLoopback,
+            allowCgnat,
+            allowWan,
+            allowCampusVpn,
+          });
+          await recMdns.start();
+          const recovered = await new Promise((resolve) => {
+            const t = setTimeout(() => resolve(null), 1500);
+            recMdns.on('discovered', (svc) => {
+              if (
+                svc?.ip &&
+                svc.hostId === target.hostId &&
+                svc.certSha256 &&
+                String(svc.certSha256).toLowerCase() === String(target.expectedCertSha256).toLowerCase()
+              ) {
+                clearTimeout(t);
+                resolve(svc);
+              }
+            });
+            recMdns.query();
+          });
+          await recMdns.stop().catch(() => {});
+          if (stopping) throw makeStoppedError();
+          if (recovered) {
+            const recEp = {
+              ip: recovered.ip,
+              httpsPort: Number(recovered.httpsPort || target.endpoints?.[0]?.httpsPort || 48443),
+              udpPort: Number(recovered.udpPort || target.endpoints?.[0]?.udpPort || 48444),
+              ifIndex: 0,
+              linkSpeedMbps: 0,
+              kind: recovered.kind || 'unknown',
+            };
+            const recNic = selectLocalNicForTarget(recEp.ip, nicSnap.valid, nicSelector, { allowLoopback });
+            localAddressByIfIndex[100999] = { ifIndex: recNic.ifIndex, ipv4: recNic.ipv4 };
+            probeRes = await probeAndSelectBestEndpoint(
+              [{ ...recEp, ifIndex: 100999, __origEp: recEp, __localNic: recNic }],
+              {
+                mode,
+                pinByIfIndex: true,
+                localAddressByIfIndex,
+                expectedCertSha256: target.expectedCertSha256,
+                useTls: true,
+                allowLoopback,
+                allowCgnat,
+                allowWan,
+              }
+            );
+          }
+        }
         if (stopping) throw makeStoppedError();
         lastProbeDiagnostics = {
           ...probeRes.diagnostics,
@@ -1104,6 +1238,9 @@ export function createWinClient(options = {}) {
 
         let wsConn = await openPinnedRemoteWs(selectedEndpoint.ip, selectedEndpoint.httpsPort, agents, {
           pin: target.pin,
+          pairCode: target.pairCode,
+          deviceId: target.deviceId,
+          deviceToken: target.deviceToken,
           mediaTransport: wantedTransport,
         });
         if (stopping) {
@@ -1136,6 +1273,7 @@ export function createWinClient(options = {}) {
           httpsPort: selectedEndpoint.httpsPort,
           udpPort: wsConn.authOk.hostUdpPort || selectedEndpoint.udpPort || 48444,
           certSha256: effectiveSha256,
+          mac: wsConn.authOk.mac || target.mac || '',
         };
 
         if (wantedTransport === 'udp') {
@@ -1341,6 +1479,10 @@ export function createWinClient(options = {}) {
       localPort: boundLocalPort || null,
       localUrl: boundLocalPort ? `http://127.0.0.1:${boundLocalPort}/win` : null,
       wsUrl: boundLocalPort ? `ws://127.0.0.1:${boundLocalPort}/ws` : null,
+      authResult: authOkPayload ? {
+        deviceId: authOkPayload.deviceId || null,
+        deviceToken: authOkPayload.deviceToken || null,
+      } : null,
     };
   }
 
@@ -1501,15 +1643,89 @@ export function createWinClient(options = {}) {
         const p = urlObj.pathname;
 
         if (req.method === 'POST' && p.startsWith('/api/') && req.headers.origin !== undefined) {
-          const ct = String(req.headers['content-type'] || '').toLowerCase();
-          if (!ct.includes('application/json')) {
-            sendJson(res, 403, {
-              ok: false,
-              error: 'POST /api/* with Origin requires Content-Type: application/json',
-              code: 'ERR_FORBIDDEN_CONTENT_TYPE',
-            });
+          if (p === '/api/files/upload') {
+            const tok = String(req.headers['x-campus-bridge-token'] || '');
+            if (!tok || tok !== bridgeToken) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'Invalid bridge token for file upload',
+                code: 'ERR_FORBIDDEN_BRIDGE_TOKEN',
+              });
+              return;
+            }
+          } else {
+            const ct = String(req.headers['content-type'] || '').toLowerCase();
+            if (!ct.includes('application/json')) {
+              sendJson(res, 403, {
+                ok: false,
+                error: 'POST /api/* with Origin requires Content-Type: application/json',
+                code: 'ERR_FORBIDDEN_CONTENT_TYPE',
+              });
+              return;
+            }
+          }
+        }
+
+        if (req.method === 'POST' && p === '/api/files/upload') {
+          if (!connected || !currentHostInfo || !remoteAgents || !sessionToken) {
+            sendJson(res, 409, { ok: false, error: 'Bridge is not connected', code: 'ERR_NOT_CONNECTED' });
             return;
           }
+          const maxBytes = 524288000;
+          const declaredLen = Number(req.headers['content-length']);
+          if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+            sendJson(res, 413, { ok: false, error: 'File exceeds 500MB limit', code: 'ERR_PAYLOAD_TOO_LARGE' });
+            return;
+          }
+          const rawName = String(req.headers['x-file-name'] || urlObj.searchParams.get('name') || 'upload.bin');
+          const proxyResult = await new Promise((resolve, reject) => {
+            let sentBytes = 0;
+            let settled = false;
+            const upstream = https.request(
+              `https://${currentHostInfo.ip}:${currentHostInfo.httpsPort}/api/files/upload`,
+              {
+                method: 'POST',
+                agent: remoteAgents.httpsAgent,
+                headers: {
+                  Authorization: `Bearer ${sessionToken}`,
+                  'Content-Type': 'application/octet-stream',
+                  'X-File-Name': rawName,
+                  ...(Number.isFinite(declaredLen) && declaredLen >= 0 ? { 'Content-Length': String(declaredLen) } : {}),
+                },
+              },
+              (upRes) => {
+                const chunks = [];
+                upRes.on('data', (c) => chunks.push(c));
+                upRes.on('end', () => {
+                  if (settled) return;
+                  settled = true;
+                  const txt = Buffer.concat(chunks).toString('utf8');
+                  let parsed = null;
+                  try { parsed = JSON.parse(txt); } catch { parsed = { ok: upRes.statusCode >= 200 && upRes.statusCode < 300, raw: txt }; }
+                  resolve({ statusCode: upRes.statusCode || 502, body: parsed });
+                });
+              }
+            );
+            upstream.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
+            req.on('data', (chunk) => {
+              sentBytes += chunk.length;
+              if (sentBytes > maxBytes) {
+                settled = true;
+                upstream.destroy(new Error('File exceeds 500MB limit'));
+                const err = new Error('File exceeds 500MB limit');
+                err.status = 413;
+                err.code = 'ERR_PAYLOAD_TOO_LARGE';
+                reject(err);
+                return;
+              }
+              if (!upstream.write(chunk)) req.pause();
+            });
+            upstream.on('drain', () => req.resume());
+            req.on('end', () => { if (!settled) upstream.end(); });
+            req.on('error', (err) => { if (!settled) { settled = true; upstream.destroy(err); reject(err); } });
+          });
+          sendJson(res, proxyResult.statusCode, proxyResult.body);
+          return;
         }
 
         if (req.method === 'GET' && (p === '/health' || p === '/healthz' || p === '/api/health')) {
@@ -1631,6 +1847,7 @@ export function createWinClient(options = {}) {
             allowLoopback,
             allowCgnat,
             allowWan,
+            allowCampusVpn,
           });
           await mdns.start();
           const found = [];
@@ -1778,6 +1995,10 @@ export function createWinClient(options = {}) {
         port: options.port,
         udpPort: options.udpPort,
         pin: options.pin,
+        pairCode: options.pairCode,
+        deviceId: options.deviceId,
+        deviceToken: options.deviceToken,
+        mac: options.mac,
         certSha256: options.certSha256,
         rendezvous: options.rendezvous,
         room: options.room,

@@ -13,11 +13,13 @@ import org.junit.Test
 class StreamSettingsTest {
 
     @Test
-    fun defaultsMatchMoonlightAndSunshineSpec() {
+    fun defaultsMatchV18BalancedCampusSpec() {
         val s = StreamSettings()
-        assertEquals("native", s.resolution)
+        assertEquals("1080p", s.resolution)
         assertEquals(60, s.fps)
-        assertEquals(25, s.bitrateMbps)
+        assertEquals(12, s.bitrateMbps)
+        assertEquals(StreamQualityPreset.BALANCED, s.matchedQualityPreset())
+        assertEquals("balanced", s.resolvedPresetId())
         assertEquals("h264", s.codec)
         assertEquals("vbr", s.rc)
         assertTrue(s.preferUdp)
@@ -33,6 +35,23 @@ class StreamSettingsTest {
         assertTrue(s.hapticEnabled)
         assertTrue(s.autoReconnect)
         assertTrue(s.cursorAutoFollowZoom)
+    }
+
+    @Test
+    fun qualityPresetsSwitchCleanlyAndBuildPlainChineseSummary() {
+        val smooth = StreamSettings().withQualityPreset(StreamQualityPreset.SMOOTH)
+        assertEquals("720p", smooth.resolution)
+        assertEquals(60, smooth.fps)
+        assertEquals(5, smooth.bitrateMbps)
+        assertEquals(StreamQualityPreset.SMOOTH, smooth.matchedQualityPreset())
+        assertTrue(smooth.plainChineseSummary().contains("省流流畅"))
+
+        val ultra = StreamSettings().withQualityPreset(StreamQualityPreset.ULTRA)
+        assertEquals("native", ultra.resolution)
+        assertEquals(60, ultra.fps)
+        assertEquals(25, ultra.bitrateMbps)
+        assertEquals(StreamQualityPreset.ULTRA, ultra.matchedQualityPreset())
+        assertTrue(ultra.plainChineseSummary().contains("极清高刷"))
     }
 
     @Test
@@ -76,7 +95,7 @@ class StreamSettingsTest {
                 .put("mouseSensitivity", 9.0)
                 .put("scrollSensitivity", 0.1)
         )
-        assertEquals("native", invalid.resolution)
+        assertEquals("1080p", invalid.resolution)
         assertEquals(60, invalid.fps)
         assertEquals(150, invalid.bitrateMbps)
         assertEquals("h264", invalid.codec)

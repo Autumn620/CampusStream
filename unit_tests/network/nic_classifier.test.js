@@ -4,11 +4,16 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ALWAYS_BLOCKED_ADAPTER_REGEX,
+  CAMPUS_VPN_ADAPTER_REGEX,
   classifyIpv4Address,
   classifyNics,
   ipInCidr,
+  isCampusVpnAdapter,
+  isVirtualAdapterMetadata,
   listRejectedNics,
   listValidCampusNics,
+  normalizeMac,
   requireCampusNics,
 } from '../../network/nic_classifier.js';
 
@@ -272,5 +277,123 @@ describe('nic_classifier', () => {
     assert.ok(unknown);
     assert.equal(unknown.linkSpeedMbps, 0);
     assert.equal(ranked[0].name, 'WLAN 4');
+  });
+
+  it('supports allowCampusVpn opt-in while unconditionally rejecting Clash/Meta/WireGuard and 198.18.0.0/15', () => {
+    const vpnFixtures = [
+      ...makeFixtureAdapters(),
+      {
+        ifIndex: 41,
+        name: 'EasyConnect',
+        description: 'Sangfor EasyConnect Virtual NIC',
+        ifType: 53,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '172.22.10.8', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+      {
+        ifIndex: 42,
+        name: 'Cisco AnyConnect',
+        description: 'Cisco AnyConnect Secure Mobility Client',
+        ifType: 53,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '10.88.2.14', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+      {
+        ifIndex: 43,
+        name: 'Clash',
+        description: 'Clash Verge Wintun',
+        ifType: 53,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '10.77.0.1', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+      {
+        ifIndex: 44,
+        name: 'WireGuard',
+        description: 'WireGuard Tunnel',
+        ifType: 53,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '10.66.0.2', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+      {
+        ifIndex: 45,
+        name: 'aTrust-FakeIp',
+        description: 'Sangfor aTrust VNIC',
+        ifType: 53,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '198.18.0.55', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+      {
+        ifIndex: 46,
+        name: 'Hillstone',
+        description: 'Hillstone SSL VPN',
+        ifType: 131,
+        operStatus: 1,
+        hardwareInterface: false,
+        connectorPresent: false,
+        unicastAddresses: [{ ip: '169.254.12.34', prefixLen: 16, dadState: 4, skipAsSource: false }],
+      },
+    ];
+
+    // Default allowCampusVpn=false rejects all VPNs
+    const defaultRes = classifyNics({ adapters: vpnFixtures });
+    assert.equal(defaultRes.valid.length, 2);
+    assert.equal(defaultRes.diagnostics.hasCampusVpn, false);
+
+    // allowCampusVpn=true admits aTrust/EasyConnect/AnyConnect ONLY with safe LAN IPs,
+    // while ALWAYS rejecting Clash/Meta/WireGuard and 198.18.0.0/15 / 169.254.0.0/16
+    const vpnRes = classifyNics({ adapters: vpnFixtures, allowCampusVpn: true });
+    assert.equal(vpnRes.diagnostics.hasCampusVpn, true);
+    const validIps = vpnRes.valid.map((n) => n.ipv4);
+    assert.ok(validIps.includes('10.99.1.5'));
+    assert.ok(validIps.includes('172.22.10.8'));
+    assert.ok(validIps.includes('10.88.2.14'));
+    assert.equal(validIps.includes('198.18.0.1'), false);
+    assert.equal(validIps.includes('10.77.0.1'), false);
+    assert.equal(validIps.includes('10.66.0.2'), false);
+    assert.equal(validIps.includes('198.18.0.55'), false);
+    assert.equal(validIps.includes('169.254.12.34'), false);
+
+    // Physical Ethernet still outranks campus VPN
+    assert.equal(vpnRes.valid[0].kind, 'ethernet');
+    const aTrustNic = vpnRes.valid.find((n) => n.ipv4 === '10.99.1.5');
+    assert.equal(aTrustNic.kind, 'campus_vpn');
+    assert.equal(aTrustNic.isCampusVpn, true);
+
+    assert.equal(ALWAYS_BLOCKED_ADAPTER_REGEX.test('Mihomo Sing-Box'), true);
+    assert.equal(CAMPUS_VPN_ADAPTER_REGEX.test('FortiClient GlobalProtect'), true);
+    assert.equal(isCampusVpnAdapter({ name: 'aTrust', description: 'Clash' }), false);
+    assert.equal(isVirtualAdapterMetadata({ name: 'Clash', ifType: 53 }, { allowCampusVpn: true }), true);
+  });
+
+  it('normalizes and attaches physical MAC address on NIC objects for WoL bundles', () => {
+    assert.equal(normalizeMac('40-C2-BA-56-6C-B2'), '40:c2:ba:56:6c:b2');
+    assert.equal(normalizeMac('00:00:00:00:00:00'), null);
+    assert.equal(normalizeMac('ff:ff:ff:ff:ff:ff'), null);
+
+    const adapters = [
+      {
+        ifIndex: 8,
+        name: '以太网',
+        description: 'Realtek PCIe GbE Family Controller',
+        ifType: 6,
+        operStatus: 1,
+        hardwareInterface: true,
+        connectorPresent: true,
+        mac: '40-C2-BA-56-6C-B2',
+        unicastAddresses: [{ ip: '10.21.35.181', prefixLen: 24, dadState: 4, skipAsSource: false }],
+      },
+    ];
+    const valid = listValidCampusNics({ adapters });
+    assert.equal(valid[0].mac, '40:c2:ba:56:6c:b2');
   });
 });

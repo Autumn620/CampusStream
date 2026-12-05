@@ -1,407 +1,705 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8" />
+  <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CampusStream 校园极速远控</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar">
+  <div id="app-shell">
+    <aside class="sidebar" aria-label="主导航">
       <div class="brand">
-        <div class="brand-logo">CS</div>
-        <div>
-          <div class="brand-title-row">
-            <span class="brand-title">CampusStream</span>
-            <span class="brand-version mono" id="app-version"></span>
-          </div>
-          <div class="brand-sub">校园网毫秒级低延迟远控</div>
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2.5"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+            <path d="M8 10l3 3 5-5"></path>
+          </svg>
+        </div>
+        <div class="brand-copy">
+          <div class="brand-title">CampusStream</div>
+          <div class="brand-sub"><span id="app-version">v1.8.0</span> 校园直连版</div>
         </div>
       </div>
 
       <nav class="nav-list">
-        <button type="button" class="nav-item active" data-tab="host">
-          <span class="nav-icon">🖥️</span>
-          <span>共享本机（被控端）</span>
+        <button class="nav-item active" data-tab="home" title="首页 · 共享本机">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5"></path>
+              <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"></path>
+              <path d="M9 21v-6h6v6"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <strong>首页</strong>
+            <small>共享本机与配对</small>
+          </span>
         </button>
-        <button type="button" class="nav-item" data-tab="connect">
-          <span class="nav-icon">🎮</span>
-          <span>连接设备（主控端）</span>
+
+        <button class="nav-item" data-tab="connect" title="连接 · 远程控制他人">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="14" height="10" rx="2"></rect>
+              <path d="M6 18h6"></path>
+              <path d="M18 14h4v6h-8v-3"></path>
+              <path d="M17 7l4 4-4 4"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <strong>连接</strong>
+            <small>控制电脑与唤醒</small>
+          </span>
         </button>
-        <button type="button" class="nav-item" data-tab="network">
-          <span class="nav-icon">🛡️</span>
-          <span>校园网卡隔离状态</span>
+
+        <button class="nav-item" data-tab="settings" title="设置 · 安全画质诊断">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.09H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </span>
+          <span class="nav-text">
+            <strong>设置</strong>
+            <small>信任、画质与网络</small>
+          </span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="status-card">
-          <div class="status-row">
-            <span class="dot" id="sidebar-host-dot"></span>
-            <span id="sidebar-host-text">本机共享未开启</span>
-          </div>
-          <div class="status-row">
-            <span class="dot" id="sidebar-client-dot"></span>
-            <span id="sidebar-client-text">远控窗口未连接</span>
-          </div>
+        <div class="mini-status">
+          <span class="dot" id="sidebar-host-dot"></span>
+          <span id="sidebar-host-text">共享未启动</span>
         </div>
-        <div class="hint-text" id="sidebar-tray-hint">共享运行中关闭主窗口将最小化到系统托盘后台常驻，可通过托盘菜单彻底退出</div>
+        <div class="mini-status">
+          <span class="dot" id="sidebar-client-dot"></span>
+          <span id="sidebar-client-text">远控窗口空闲</span>
+        </div>
       </div>
     </aside>
 
-    <main class="main-area">
-      <!-- Tab 1: 共享本机（被控端） -->
-      <section class="tab-panel active" id="panel-host">
-        <header class="panel-header">
-          <div>
-            <div class="header-title-row">
-              <h1>共享本机（作为被控电脑）</h1>
-              <span class="badge badge-warn" id="host-elevation-pill">⚠️ 普通权限（操作管理员软件/UAC时可能受限）</span>
+    <main class="main-content">
+      <!-- ==================== TAB 1: HOME / HOST ==================== -->
+      <section class="tab-panel active" id="tab-home">
+        <header class="page-head">
+          <div class="page-title-block">
+            <div class="page-title-row">
+              <span class="head-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                  <path d="M8 21h8M12 17v4"></path>
+                </svg>
+              </span>
+              <h1>共享本机电脑</h1>
+              <span id="elevation-pill" class="badge-pill">权限检测中</span>
+              <button id="btn-restart-admin" class="btn tiny ghost hidden" type="button">以管理员重启</button>
             </div>
-            <p class="subtitle">开启后，其他校园网 Windows 电脑或安卓手机 App 可使用固定 PIN 随时直连操控本机（自动绕开代理/TUN 虚拟网卡）</p>
+            <p class="muted">生成 5 分钟轮换配对码与加密二维码，仅校园私网直连，新设备连接需您手动弹窗确认。</p>
           </div>
-          <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="btn-restart-admin">以管理员权限重启</button>
-            <button type="button" class="btn btn-primary btn-lg" id="btn-host-toggle">开启远程共享</button>
+          <div class="head-actions">
+            <span id="host-status-badge" class="badge">未启动</span>
+            <button id="btn-host-toggle" class="btn primary lg" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="6 4 20 12 6 20 6 4"></polygon>
+              </svg>
+              <span>开启本机共享</span>
+            </button>
           </div>
         </header>
 
-        <div class="alert-banner alert-warn" id="ca-upgrade-banner" hidden>
-          <div class="alert-banner-content">
-            <div class="alert-banner-title">⚠️ 检测到旧版宽松 Root CA 证书（10 年无范围约束）</div>
-            <div class="alert-banner-desc" id="ca-upgrade-desc">
-              旧版 Root CA 缺乏 RFC 5280 私有网段约束（nameConstraints），作用域过宽。建议立即升级为 365 天私有网段限制 CA（Windows / Android 原生端无需安装 CA，仅浏览器 PWA 需重新信任）。
+        <div id="active-control-banner" class="banner warn-banner hidden">
+          <div class="banner-body">
+            <span class="banner-svg" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+            </span>
+            <div>
+              <strong id="active-control-title">当前有设备正在控制本机</strong>
+              <p id="active-control-detail" class="muted">为保证安全，您可以随时点击右侧按钮强制断开全部远控会话。</p>
             </div>
           </div>
-          <div class="alert-banner-actions">
-            <button type="button" class="btn btn-warn btn-sm" id="btn-upgrade-ca">一键升级为 365 天私有网段限制 CA</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-ca-banner">暂不升级</button>
+          <button id="btn-disconnect-all-clients" class="btn danger sm" type="button">一键断开全部</button>
+        </div>
+
+        <div id="ca-upgrade-banner" class="banner danger-banner hidden">
+          <div class="banner-body">
+            <span class="banner-svg" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <path d="M12 8v4M12 16h.01"></path>
+              </svg>
+            </span>
+            <div>
+              <strong>检测到旧版 Root CA 证书</strong>
+              <p class="muted">请升级为仅限定私有网段的 365 天 Root CA（RFC 5280 nameConstraints）。</p>
+            </div>
+          </div>
+          <button id="btn-upgrade-ca" class="btn danger sm" type="button">立即升级 CA</button>
+        </div>
+
+        <div id="autostart-prompt-banner" class="banner info-banner hidden">
+          <div class="banner-body">
+            <span class="banner-svg" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+            </span>
+            <div>
+              <strong>建议开启随客户端自动就绪（已启服务后随时可连）</strong>
+              <p class="muted">开启后打开 CampusStream 或锁屏唤醒会自动准备配对服务，搭配最小化托盘。</p>
+            </div>
+          </div>
+          <div class="inline-actions">
+            <button id="btn-enable-autostart-banner" class="btn primary sm" type="button">立即开启</button>
+            <button id="btn-dismiss-autostart-banner" class="btn ghost sm" type="button">暂不</button>
           </div>
         </div>
 
-        <div class="alert-banner alert-info" id="autostart-prompt-banner" hidden>
-          <div class="alert-banner-content">
-            <div class="alert-banner-title">💡 首次共享提示：是否设为启动软件自动共享？</div>
-            <div class="alert-banner-desc">
-              为保障校园网安全，全新安装默认不会在启动软件时自动开启共享。若您经常使用手机直连本机，可一键启用“启动软件后自动开启共享”。
-            </div>
+        <div id="host-firewall-banner" class="banner status-strip">
+          <div class="banner-body">
+            <span id="host-firewall-badge" class="badge-pill">防火墙待检</span>
+            <span id="host-firewall-text" class="muted">TCP 48443 / UDP 48444 校园私网规则</span>
           </div>
-          <div class="alert-banner-actions">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-enable-autostart-prompt">开启以后启动自动共享</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-dismiss-autostart-prompt">暂不开启</button>
+          <div class="inline-actions">
+            <button id="btn-home-diag" class="btn tiny ghost" type="button">连通性诊断</button>
+            <button id="btn-fix-fw" class="btn tiny ghost" type="button">修复防火墙规则</button>
           </div>
         </div>
 
         <div class="grid-2">
+          <!-- Pair Code & v2 QR -->
           <div class="card">
-            <div class="card-title-row">
-              <span class="card-title">配对连接信息与固定 PIN</span>
-              <div class="host-diag-actions">
-                <span class="badge badge-info" id="host-firewall-badge">防火墙检测中...</span>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-fix-firewall">修复防火墙规则</button>
+            <div class="card-head">
+              <h2>动态配对码与二维码</h2>
+              <div class="inline-actions">
+                <span id="host-unattended-badge" class="badge hidden">已启用无人值守 PIN</span>
+                <button id="btn-rotate-paircode" class="btn tiny ghost" type="button" disabled>刷新配对码</button>
               </div>
             </div>
 
-            <div class="pin-banner">
-              <div>
-                <div class="pin-label">本机固定连接码（PIN · 6+位 · 已本地持久化）</div>
-                <div class="pin-value" id="host-pin">------</div>
+            <div class="pair-hero-grid">
+              <div class="qr-box" id="host-qr-wrap">
+                <div class="qr-placeholder" id="host-qr-placeholder">开启共享后生成 v2 二维码</div>
+                <img id="host-qr-img" class="hidden" alt="CampusStream v2 配对二维码" />
               </div>
-              <div class="pin-actions-col">
-                <div class="pin-btn-row">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-pin">复制 PIN</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-regen-pin">随机重置 PIN</button>
+
+              <div class="pair-info-col">
+                <div class="paircode-card">
+                  <div class="paircode-head">
+                    <span>5 分钟一次性配对码</span>
+                    <strong id="host-pair-countdown" class="mono muted">--:--</strong>
+                  </div>
+                  <div class="paircode-value mono" id="host-pair-code">------</div>
+                  <div class="inline-actions">
+                    <button id="btn-copy-paircode" class="btn tiny ghost" type="button" disabled>复制配对码</button>
+                    <button id="btn-copy-uri" class="btn tiny ghost" type="button" disabled>复制 v2 链接</button>
+                  </div>
                 </div>
-                <div class="pin-edit-row">
-                  <input type="text" id="host-pin-input" class="input input-sm mono" maxlength="12" inputmode="numeric" placeholder="自定义6+位数字" />
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-set-pin">保存 PIN</button>
+
+                <div class="endpoints-box">
+                  <div class="sub-label">可达校园私网地址</div>
+                  <ul id="host-endpoints-list" class="endpoints-list">
+                    <li class="muted">共享服务未启动</li>
+                  </ul>
                 </div>
-                <div class="pin-error" id="host-pin-error" hidden></div>
               </div>
             </div>
 
-            <div id="host-idle-box" class="empty-box">
-              <div class="empty-title">尚未开启共享</div>
-              <div class="empty-desc">已绑定固定连接码（已配对手机重连无需重新扫码）；点击右上角“开启远程共享”立即对外提供服务。</div>
-            </div>
-
-            <div id="host-active-box" hidden>
-              <div class="kv-list" id="host-endpoints"></div>
-
-              <div class="uri-row">
-                <input type="text" readonly id="host-uri" class="input mono" />
-                <button type="button" class="btn btn-secondary" id="btn-copy-uri">复制配对链接</button>
-              </div>
-
-              <div class="host-clients-bar" id="host-clients-bar" hidden>
-                <span id="host-clients-text">当前无设备连接</span>
-                <button type="button" class="btn btn-danger btn-sm" id="btn-kick-all-main">一键断开所有控制端</button>
-              </div>
-
-              <div class="firewall-tip" id="host-firewall-tip" hidden>
-                <span id="host-firewall-tip-text"></span>
-                <button type="button" class="btn btn-warn btn-sm" id="btn-fix-firewall-banner">修复防火墙规则</button>
-              </div>
-            </div>
+            <div id="host-clients-bar" class="clients-bar muted">当前活动连接：0 台</div>
           </div>
 
-          <div class="card qr-card">
-            <div class="card-title">安卓 App 扫码直连</div>
-            <div id="host-qr-placeholder" class="qr-placeholder">开启共享后显示二维码</div>
-            <img id="host-qr-img" class="qr-img" alt="配对二维码" hidden />
-            <div class="qr-tip">打开手机上的 <strong>CampusStream 安卓 App</strong>，点击「扫码直连」扫描上方二维码即可免证书配置直连</div>
+          <!-- Quick Presets & Display -->
+          <div class="card">
+            <div class="card-head">
+              <h2>画质预设与分享参数</h2>
+              <button id="btn-jump-video-settings" class="btn tiny ghost" type="button">高级调优</button>
+            </div>
+
+            <div class="preset-grid-3" id="quick-preset-cards" role="radiogroup" aria-label="画质预设">
+              <button class="preset-card" type="button" data-preset="smooth">
+                <strong>省流流畅</strong>
+                <span>720p60 · 6 Mbps</span>
+              </button>
+              <button class="preset-card active" type="button" data-preset="balanced">
+                <strong>均衡推荐</strong>
+                <span>1080p60 · 12 Mbps</span>
+              </button>
+              <button class="preset-card" type="button" data-preset="ultra">
+                <strong>高清原画</strong>
+                <span>1080p60+ · 25 Mbps</span>
+              </button>
+            </div>
+
+            <div class="form-grid-2 compact-fields">
+              <label class="field">
+                <span>绑定物理网卡</span>
+                <select id="host-nic">
+                  <option value="auto">自动优选校园物理网卡</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>声音共享 (WASAPI)</span>
+                <select id="host-audio-source">
+                  <option value="wasapi">开启系统声音</option>
+                  <option value="off">静音</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="inline-checks">
+              <label class="check-row">
+                <input id="host-allow-loopback" type="checkbox" />
+                <span>允许 127.0.0.1 本机自测</span>
+              </label>
+            </div>
+
+            <div id="host-display-bar" class="display-bar hidden">
+              <span class="sub-label">显示器刷新率：</span>
+              <span id="host-display-current" class="mono">-</span>
+              <div id="host-display-buttons" class="inline-actions"></div>
+            </div>
           </div>
         </div>
 
+        <!-- LAN File Share Card -->
         <div class="card">
-          <div class="card-title">共享参数与常驻守护设置</div>
+          <div class="card-head">
+            <div class="title-with-svg">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path>
+                <polyline points="13 2 13 9 20 9"></polyline>
+              </svg>
+              <h2>局域网文件互传共享</h2>
+            </div>
+            <div class="inline-actions">
+              <button id="btn-open-receive-dir" class="btn sm ghost" type="button">打开上传接收目录</button>
+              <button id="btn-add-shared-file" class="btn sm primary" type="button">添加共享文件</button>
+            </div>
+          </div>
+          <p class="muted file-dir-note">他人拖拽上传的文件将保存在：<span id="receive-dir-path" class="mono">-</span></p>
+          <div id="shared-files-list" class="list-box">
+            <div class="empty-tip">尚未添加共享文件；开启共享后可生成局域网下载链接。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: CONNECT / VIEWER ==================== -->
+      <section class="tab-panel" id="tab-connect">
+        <header class="page-head">
+          <div class="page-title-block">
+            <div class="page-title-row">
+              <span class="head-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5 12h14"></path>
+                  <path d="M12 5l7 7-7 7"></path>
+                </svg>
+              </span>
+              <h1>连接远程电脑</h1>
+            </div>
+            <p class="muted">支持 campusrdp://v2 配对链接、已信任设备免密直连、局域网 mDNS 自动发现与 WoL 开机。</p>
+          </div>
+          <div class="head-actions">
+            <button id="btn-open-diag-modal" class="btn ghost sm" type="button">运行校园网连通性诊断</button>
+            <button id="btn-mdns-scan" class="btn ghost sm" type="button">扫描校园网主机</button>
+            <button id="btn-client-disconnect" class="btn danger sm hidden" type="button">断开控制窗口</button>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>快速配对 / 直连控制</h2>
+            <span id="client-status-badge" class="badge">空闲</span>
+          </div>
+
+          <div class="uri-row">
+            <input id="connect-uri-input" type="text" placeholder="粘贴被控端 campusrdp://v2/... 或 v1/... 链接，自动解析 IP 与配对码" />
+            <button id="btn-parse-uri" class="btn ghost sm" type="button">解析链接</button>
+          </div>
+
           <div class="form-grid-4">
             <label class="field">
-              <span>物理校园网卡</span>
-              <select id="host-nic" class="input"></select>
+              <span>目标主机 IP</span>
+              <input id="connect-host" type="text" placeholder="例如 10.22.x.x" />
             </label>
             <label class="field">
-              <span>默认画质档位</span>
-              <select id="host-preset" class="input">
-                <option value="smooth">流畅（720p · 30fps · VBR 4Mbps）</option>
-                <option value="balanced">均衡（1080p · 60fps · VBR 12Mbps）</option>
-                <option value="ultra" selected>超清原生（原生零拷贝 · 60fps · VBR 25Mbps · 推荐）</option>
-                <option value="max">极致跑满（原生 · 60fps · CBR 120Mbps）</option>
-                <option value="native">原生自适应（匹配显示器分辨率）</option>
+              <span>HTTPS 端口</span>
+              <input id="connect-port" type="number" min="1" max="65535" value="48443" />
+            </label>
+            <label class="field">
+              <span>配对码 / PIN（免密可留空）</span>
+              <input id="connect-pin" type="password" inputmode="numeric" placeholder="6 位动态码或固定 PIN" />
+            </label>
+            <label class="field">
+              <span>传输协议偏好</span>
+              <select id="connect-transport">
+                <option value="auto">自动优选（UDP 优先）</option>
+                <option value="udp">仅 UDP 极速直连</option>
+                <option value="wss">仅 WSS/TCP 稳定模式</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field">
+              <span>控制端出站网卡</span>
+              <select id="connect-nic">
+                <option value="auto">自动选择校园物理网卡</option>
               </select>
             </label>
             <label class="field">
-              <span>系统音频采集</span>
-              <select id="host-audio" class="input">
-                <option value="wasapi" selected>WASAPI 系统音频（默认）</option>
-                <option value="off">关闭音频</option>
-              </select>
-            </label>
-            <label class="field checkbox-field">
-              <input type="checkbox" id="host-loopback" />
-              <span>允许本机 127.0.0.1 自测</span>
+              <span>保存设备备注名（可选）</span>
+              <input id="connect-save-name" type="text" placeholder="例如：宿舍主力机 / 实验室工作站" />
             </label>
           </div>
 
-          <div class="display-hz-bar" id="host-display-bar">
-            <div class="display-hz-info">
-              <div class="display-hz-title">
-                <span>显示器刷新率：</span>
-                <strong class="mono" id="host-display-summary">开启共享后读取实时显示器刷新率与支持档位</strong>
-              </div>
-              <div class="display-hz-warn" id="host-hz-warning" hidden></div>
+          <div class="card-actions between">
+            <label class="check-row">
+              <input id="connect-save-device" type="checkbox" checked />
+              <span>连接成功后保存至常用设备与信任凭证</span>
+            </label>
+            <button id="btn-connect-now" class="btn primary lg" type="button">立即连接并打开远控</button>
+          </div>
+          <div id="connect-feedback" class="feedback"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>同网段自动发现 (mDNS)</h2>
+              <span id="mdns-count-badge" class="badge-pill">0 台在线</span>
             </div>
-            <div class="display-hz-controls">
-              <select id="host-display-hz-select" class="input input-sm" disabled>
-                <option value="">-- Hz</option>
-              </select>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-apply-display-hz" disabled>应用刷新率</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-switch-hz-120" hidden>切换显示器至 120Hz</button>
+            <div id="mdns-list" class="list-box">
+              <div class="empty-tip">点击右上角“扫描校园网主机”搜索同子网在线电脑。</div>
             </div>
           </div>
 
-          <div class="daemon-prefs-row">
-            <label class="pref-toggle">
-              <input type="checkbox" id="cfg-autostart-host" />
-              <span>启动软件后自动开启共享</span>
-            </label>
-            <label class="pref-toggle">
-              <input type="checkbox" id="cfg-minimize-tray" checked />
-              <span>关闭主窗口最小化到系统托盘</span>
-            </label>
-            <label class="pref-toggle">
-              <input type="checkbox" id="cfg-launch-login" />
-              <span>开机自启（后台静默启动）</span>
-            </label>
-            <label class="pref-toggle" title="仅在当前处于管理员模式时可用，通过 Windows 任务计划程序实现开机免 UAC 管理员自启">
-              <input type="checkbox" id="cfg-elevated-autostart" />
-              <span>高权限免 UAC 自启（管理员模式）</span>
-            </label>
+          <div class="card">
+            <div class="card-head">
+              <h2>常用电脑与 Wake-on-LAN</h2>
+              <span class="muted">支持免密重连</span>
+            </div>
+            <div id="saved-devices-list" class="list-box">
+              <div class="empty-tip">暂无已保存主机，首次配对成功后自动加入。</div>
+            </div>
           </div>
+        </div>
+      </section>
 
-          <details class="sunshine-accordion" id="host-advanced-details">
-            <summary class="sunshine-summary">
-              <span class="sunshine-summary-title">高级串流参数（帧率 / 码率 / 编码 / GOP / UDP FEC）</span>
-              <span class="sunshine-summary-right">
-                <span class="badge badge-info mono" id="host-settings-summary">60fps · 25 Mbps · H.264 VBR · GOP 3s · FEC 15%</span>
-                <span class="sunshine-chevron">▾</span>
+      <!-- ==================== TAB 3: SETTINGS ==================== -->
+      <section class="tab-panel" id="tab-settings">
+        <header class="page-head">
+          <div class="page-title-block">
+            <div class="page-title-row">
+              <span class="head-icon" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="3"></circle>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1.02 1.44 1.09H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
               </span>
-            </summary>
+              <h1>系统设置</h1>
+            </div>
+            <p class="muted">管理授权信任设备、无人值守安全策略、画质编码参数与校园网诊断。</p>
+          </div>
+          <div class="subtabs" role="tablist" aria-label="设置分类">
+            <button class="subtab-btn active" type="button" data-subtab="general">常规与安全</button>
+            <button class="subtab-btn" type="button" data-subtab="video">画质与键鼠</button>
+            <button class="subtab-btn" type="button" data-subtab="advanced">高级与诊断</button>
+          </div>
+        </header>
 
-            <div class="sunshine-panel">
-              <div class="form-grid-4">
+        <!-- Sub-group 1: 常规与安全 -->
+        <div class="subtab-panel active" id="subtab-general">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h2>授权管理（已信任设备）</h2>
+                <button id="btn-refresh-trusted" class="btn tiny ghost" type="button">刷新列表</button>
+              </div>
+              <p class="muted">信任设备使用免密令牌重连；吊销后将立即踢出其当前会话并作废凭证。</p>
+              <div id="trusted-devices-list" class="list-box">
+                <div class="empty-tip">暂无已信任的远控设备。</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>启动、托盘与无人值守开关</h2>
+                <button id="btn-reopen-wizard" class="btn tiny ghost" type="button">切换常用角色</button>
+              </div>
+
+              <div class="checks-stack">
+                <label class="check-row">
+                  <input id="cfg-auto-start-host" type="checkbox" />
+                  <span>打开应用 / 锁屏唤醒时自动开启被控共享</span>
+                </label>
+                <label class="check-row">
+                  <input id="cfg-launch-at-login" type="checkbox" />
+                  <span>开机自动后台启动 CampusStream（托盘静默运行）</span>
+                </label>
+                <label class="check-row">
+                  <input id="cfg-elevated-autostart" type="checkbox" />
+                  <span>使用管理员计划任务自启（免每次 UAC 弹窗）</span>
+                </label>
+                <label class="check-row">
+                  <input id="cfg-minimize-tray" type="checkbox" />
+                  <span>点击关闭按钮时最小化到系统托盘保持服务</span>
+                </label>
+              </div>
+
+              <div class="divider"></div>
+
+              <label class="check-row danger-check">
+                <input id="cfg-allow-unattended-pin" type="checkbox" />
+                <span><strong>允许无人值守固定 PIN（高风险，仅自己常用设备开启）</strong></span>
+              </label>
+              <p class="muted field-note">关闭时，远程设备仅可通过 5 分钟动态配对码（弹窗确认）或已信任凭证连接。</p>
+
+              <div id="fixed-pin-panel" class="fixed-pin-panel hidden">
+                <div class="pin-current-row">
+                  <span>当前固定 PIN：</span>
+                  <strong id="host-pin-display" class="mono">******</strong>
+                  <button id="btn-copy-pin" class="btn tiny ghost" type="button">复制</button>
+                </div>
+                <div class="inline-form">
+                  <input id="cfg-custom-pin" type="password" inputmode="numeric" maxlength="12" placeholder="输入 6–12 位强数字 PIN" />
+                  <button id="btn-save-pin" class="btn sm primary" type="button">保存 PIN</button>
+                  <button id="btn-regen-pin" class="btn sm ghost" type="button">随机强 PIN</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>最近连接与安全审计日志 (audit.log)</h2>
+              <button id="btn-refresh-audit" class="btn tiny ghost" type="button">刷新记录</button>
+            </div>
+            <div id="audit-log-list" class="list-box audit-box">
+              <div class="empty-tip">暂无安全审计事件。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-group 2: 画质与键鼠 -->
+        <div class="subtab-panel" id="subtab-video">
+          <div class="card">
+            <div class="card-head">
+              <h2>被控端画质与键鼠快捷键配置</h2>
+              <div class="inline-actions">
+                <button id="btn-save-video-only" class="btn sm ghost" type="button">仅保存配置</button>
+                <button id="btn-apply-video-restart" class="btn sm primary" type="button">保存并应用到共享</button>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span>主画质预设</span>
+                <select id="cfg-preset-id">
+                  <option value="smooth">省流流畅 (720p60 · 6 Mbps)</option>
+                  <option value="balanced">均衡推荐 (1080p60 · 12 Mbps)</option>
+                  <option value="ultra">高清原画 (1080p60+ · 25 Mbps)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Windows 控制端功能快捷键前缀</span>
+                <select id="cfg-shortcut-prefix">
+                  <option value="ctrl_alt_shift">Ctrl + Alt + Shift + 键（推荐，不抢占办公键位）</option>
+                  <option value="alt_shift">Alt + Shift + 键（兼容旧版 v1.7 习惯）</option>
+                </select>
+              </label>
+            </div>
+
+            <details class="advanced-tuning" id="advanced-video-details">
+              <summary>展开高级编码与采集参数（帧率 / 码率 / 编码器 / GOP / FEC）</summary>
+              <div class="form-grid-4 tuning-body">
                 <label class="field">
-                  <span>帧率上限 (FPS)</span>
-                  <select id="host-fps" class="input">
+                  <span>帧率 (FPS)</span>
+                  <select id="cfg-fps">
                     <option value="30">30 fps</option>
-                    <option value="60" selected>60 fps</option>
+                    <option value="60">60 fps</option>
                     <option value="90">90 fps</option>
                     <option value="120">120 fps</option>
                   </select>
                 </label>
-
                 <label class="field">
-                  <span>视频编码器</span>
-                  <select id="host-codec" class="input">
-                    <option value="h264" selected>H.264 (兼容性最佳)</option>
-                    <option value="hevc">H.265 / HEVC (高画质省流)</option>
+                  <span>目标码率 (Mbps)</span>
+                  <input id="cfg-bitrate" type="number" min="4" max="150" value="12" />
+                </label>
+                <label class="field">
+                  <span>视频编码</span>
+                  <select id="cfg-codec">
+                    <option value="h264">H.264 极速低延迟</option>
+                    <option value="hevc">HEVC / H.265 省流高画质</option>
                   </select>
                 </label>
-
                 <label class="field">
-                  <span>码控模式 (Rate Control)</span>
-                  <select id="host-rc" class="input">
-                    <option value="vbr" selected>VBR (静止画面降流)</option>
-                    <option value="cbr">CBR (恒定低抖动)</option>
+                  <span>码率控制</span>
+                  <select id="cfg-rc">
+                    <option value="vbr">VBR 动态码率</option>
+                    <option value="cbr">CBR 恒定码率</option>
                   </select>
                 </label>
-
                 <label class="field">
-                  <span>GOP 关键帧间隔</span>
-                  <select id="host-gop" class="input">
+                  <span>关键帧间隔 (GOP)</span>
+                  <select id="cfg-gop">
                     <option value="1">1 秒</option>
-                    <option value="3" selected>3 秒 (推荐防Wi-Fi突发)</option>
+                    <option value="3">3 秒（推荐）</option>
                     <option value="5">5 秒</option>
                   </select>
                 </label>
-              </div>
-
-              <div class="sunshine-row-2">
-                <label class="field sunshine-bitrate-field">
-                  <div class="slider-label-row">
-                    <span>目标码率上限（4 – 150 Mbps）</span>
-                    <strong class="mono accent-text" id="host-bitrate-val">25 Mbps</strong>
-                  </div>
-                  <input type="range" id="host-bitrate" class="range-input" min="4" max="150" step="1" value="25" />
-                </label>
-
                 <label class="field">
-                  <span>UDP FEC 抗丢包冗余</span>
-                  <select id="host-fec" class="input">
-                    <option value="0">0% (关闭)</option>
-                    <option value="15" selected>15% (均衡抗丢包)</option>
-                    <option value="25">25% (强抗突发丢包)</option>
+                  <span>UDP 抗丢包 FEC</span>
+                  <select id="cfg-fec">
+                    <option value="0">0%（关闭）</option>
+                    <option value="15">15%（校园 Wi-Fi 推荐）</option>
+                    <option value="25">25%（弱网加固）</option>
                   </select>
                 </label>
+                <label class="field">
+                  <span>抓屏方式</span>
+                  <select id="cfg-source">
+                    <option value="ddagrab">DXGI 桌面直采 (ddagrab)</option>
+                    <option value="testpattern">测试画面 (TestPattern)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>硬件编码器</span>
+                  <select id="cfg-encoder">
+                    <option value="auto">自动优选 (NVENC / CPU)</option>
+                    <option value="nvenc">NVIDIA NVENC 硬件编码</option>
+                    <option value="cpu">CPU libx264 兼容</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          </div>
+        </div>
 
-                <div class="field align-end">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-host-reset-settings">恢复推荐默认</button>
+        <!-- Sub-group 3: 高级与诊断 -->
+        <div class="subtab-panel" id="subtab-advanced">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <h2>校园网网卡、VPN 与代理隔离</h2>
+                <button id="btn-refresh-nics" class="btn tiny ghost" type="button">刷新网卡</button>
+              </div>
+              <label class="check-row">
+                <input id="cfg-allow-campus-vpn" type="checkbox" />
+                <span>允许校园网 VPN 网卡 (aTrust / EasyConnect 虚拟网卡)</span>
+              </label>
+              <p class="muted field-note">默认关闭仅限物理网口/Wi-Fi；即使开启，Clash/Mihomo (198.18.0.0/15) 仍会被强制屏蔽。</p>
+              <div id="nic-list-table" class="list-box"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>防火墙、证书与连通性诊断</h2>
+                <button id="btn-settings-diag" class="btn tiny primary" type="button">3 阶段诊断</button>
+              </div>
+              <div class="diag-kv">
+                <div class="kv-row">
+                  <span class="muted">Root CA 指纹：</span>
+                  <code id="ca-sha-display" class="mono">-</code>
+                </div>
+                <div class="kv-row">
+                  <span class="muted">CA 约束状态：</span>
+                  <strong id="ca-legacy-display">-</strong>
                 </div>
               </div>
-            </div>
-          </details>
-        </div>
-
-        <div class="card">
-          <div class="card-title-row">
-            <span class="card-title">运行日志</span>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-nics-1">刷新网卡</button>
-          </div>
-          <pre class="log-box" id="host-logs">等待启动共享...</pre>
-        </div>
-      </section>
-
-      <!-- Tab 2: 连接设备（主控端） -->
-      <section class="tab-panel" id="panel-connect">
-        <header class="panel-header">
-          <div>
-            <h1>连接其他 Windows 设备</h1>
-            <p class="subtitle">输入被控端 IP 与 6 位 PIN，或粘贴配对链接，将直接弹出独立低延迟远控桌面窗口（按 F11 全屏，F9 锁鼠标）</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="btn-disconnect-client" hidden>断开当前远控窗口</button>
-          </div>
-        </header>
-
-        <div class="card">
-          <div class="card-title">快速连接</div>
-          <div class="uri-row">
-            <input type="text" id="conn-uri" class="input mono" placeholder="可选：粘贴 campusrdp://v1/... 配对链接自动填充" />
-            <button type="button" class="btn btn-secondary" id="btn-parse-uri">解析填充</button>
-          </div>
-
-          <div class="form-grid-4" style="margin-top: 14px;">
-            <label class="field">
-              <span>目标设备 IP</span>
-              <input type="text" id="conn-host" class="input mono" placeholder="例如 10.21.35.181" />
-            </label>
-            <label class="field">
-              <span>端口（默认 48443）</span>
-              <input type="number" id="conn-port" class="input mono" value="48443" />
-            </label>
-            <label class="field">
-              <span>6 位连接码（PIN）</span>
-              <input type="text" id="conn-pin" class="input mono" placeholder="6 位数字" />
-            </label>
-            <label class="field">
-              <span>设备备注名（可选）</span>
-              <input type="text" id="conn-name" class="input" placeholder="如：实验室台式机" />
-            </label>
-          </div>
-
-          <div class="form-grid-4" style="margin-top: 12px;">
-            <label class="field">
-              <span>传输模式</span>
-              <select id="conn-transport" class="input">
-                <option value="auto" selected>自动优选（UDP 直连优先）</option>
-                <option value="udp">强制 UDP 最低延迟</option>
-                <option value="wss">强制 WSS TLS 传输</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>本机出站物理网卡</span>
-              <select id="conn-nic" class="input"></select>
-            </label>
-            <label class="field checkbox-field">
-              <input type="checkbox" id="conn-loopback" />
-              <span>允许连接本机 127.0.0.1</span>
-            </label>
-            <div class="field align-end">
-              <button type="button" class="btn btn-primary btn-lg" id="btn-client-connect">立即连接</button>
+              <div class="inline-actions wrap-actions">
+                <button id="btn-check-firewall" class="btn sm ghost" type="button">检测防火墙规则</button>
+                <button id="btn-fix-firewall-adv" class="btn sm ghost" type="button">自动放行校园私网</button>
+                <button id="btn-rotate-ca" class="btn sm danger" type="button">轮换并升级 Root CA</button>
+              </div>
+              <div id="firewall-diag-box" class="diag-output muted">点击上方按钮验证防火墙与证书状态。</div>
             </div>
           </div>
 
-          <div class="err-banner" id="conn-error" hidden></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title-row">
-            <span class="card-title">历史设备（点击一键重连）</span>
-            <span class="hint-text" id="devices-count">0 台设备</span>
-          </div>
-          <div id="devices-list" class="devices-list"></div>
-        </div>
-      </section>
-
-      <!-- Tab 3: 校园网卡隔离状态 -->
-      <section class="tab-panel" id="panel-network">
-        <header class="panel-header">
-          <div>
-            <h1>校园网物理网卡探测与 TUN 隔离</h1>
-            <p class="subtitle">严格纯本地 Win32 接口检测（不访问公网 IP 或外网测速），通过 IP_UNICAST_IF=31 绑定真实物理接口</p>
-          </div>
-          <div class="header-actions">
-            <button type="button" class="btn btn-secondary" id="btn-fix-firewall-net">修复防火墙规则</button>
-            <button type="button" class="btn btn-secondary" id="btn-refresh-nics-2">重新探测物理网卡</button>
-          </div>
-        </header>
-
-        <div class="grid-2">
           <div class="card">
-            <div class="card-title">已放行的物理校园网卡</div>
-            <div id="nic-valid-list" class="nic-list"></div>
-          </div>
-          <div class="card">
-            <div class="card-title">已自动拦截隔离的虚拟/TUN 网卡</div>
-            <div id="nic-rejected-list" class="nic-list"></div>
+            <div class="card-head">
+              <h2>实时运行日志</h2>
+              <button id="btn-clear-logs" class="btn tiny ghost" type="button">清空显示</button>
+            </div>
+            <div id="host-logs-box" class="logs-box"></div>
           </div>
         </div>
       </section>
     </main>
   </div>
 
-  <div class="toast" id="toast" hidden></div>
-  <script src="./app.js"></script>
+  <!-- ==================== FIRST-RUN WIZARD OVERLAY ==================== -->
+  <div id="onboarding-wizard" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+    <div class="modal-card wizard-card">
+      <div class="wizard-head">
+        <div class="brand-logo" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2.5"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+          </svg>
+        </div>
+        <div>
+          <h2 id="wizard-title">欢迎使用 CampusStream 1.8.0</h2>
+          <p class="muted">请选择这台电脑的常见使用角色（后续随时可在“设置”切换，也可以两边同时使用）</p>
+        </div>
+      </div>
+
+      <div class="wizard-cards">
+        <button id="btn-wizard-host" class="role-card" type="button">
+          <span class="role-svg" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <path d="M8 21h8M12 17v4"></path>
+              <circle cx="12" cy="10" r="2.2"></circle>
+            </svg>
+          </span>
+          <strong>共享本机电脑</strong>
+          <small>将宿舍台式机 / 实验室电脑作为被控主机，生成动态配对码与二维码供手机/笔记本控制</small>
+        </button>
+
+        <button id="btn-wizard-client" class="role-card" type="button">
+          <span class="role-svg" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12h14"></path>
+              <path d="M12 5l7 7-7 7"></path>
+              <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+            </svg>
+          </span>
+          <strong>远程控制他人</strong>
+          <small>使用轻薄本连接宿舍或实验室主力电脑，支持免密信任凭证、WoL 开机与文件拖拽上传</small>
+        </button>
+      </div>
+
+      <div class="wizard-foot">
+        <span class="muted">所有传输均绑定校园物理网卡与 TLS 证书指纹锁定</span>
+        <button id="btn-wizard-skip" class="btn ghost sm" type="button">暂不选择，直接进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 3-STAGE CONNECTIVITY DIAGNOSTIC MODAL ==================== -->
+  <div id="diag-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diag-modal-title">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="diag-modal-title">校园网 3 阶段连通性诊断</h2>
+        <button id="btn-close-diag" class="btn tiny ghost" type="button">关闭</button>
+      </div>
+      <div class="diag-inputs">
+        <input id="diag-target-ip" type="text" placeholder="目标 IP（留空则检测本机网卡、代理隔离与防火墙状态）" />
+        <input id="diag-target-port" type="number" min="1" max="65535" value="48443" />
+        <button id="btn-run-diag" class="btn sm primary" type="button">开始诊断</button>
+      </div>
+      <div id="diag-stages-container" class="diag-stages">
+        <div class="empty-tip">点击“开始诊断”依次检查网卡/TUN、Windows 防火墙、目标端端口连通性。</div>
+      </div>
+      <div id="diag-summary-box" class="feedback"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
 </body>
 </html>

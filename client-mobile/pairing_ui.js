@@ -44,7 +44,7 @@ function buildDeterministicQrSvg(text, size = 112) {
       }
     }
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" data-testid="pairing-qr" aria-label="Pairing QR Code" width="${size}" height="${size}" viewBox="-1 -1 ${n + 2} ${n + 2}" style="background:#fff;border-radius:8px;display:block;">${rects}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-testid="pairing-qr" aria-label="配对二维码" width="${size}" height="${size}" viewBox="-1 -1 ${n + 2} ${n + 2}" style="background:#fff;border-radius:8px;display:block;">${rects}</svg>`;
 }
 
 export class PairingUI {
@@ -60,39 +60,42 @@ export class PairingUI {
   _render() {
     this.container.innerHTML = `
       <div class="mob-pairing-card" data-testid="pairing-card">
+        <p class="mob-fallback-banner" style="margin:0 0 8px;padding:6px 10px;border-radius:8px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);font-size:12px;color:#bae6fd;">
+          浏览器 / iOS 应急备用端（Android / Windows 建议下载原生客户端，免装证书且延迟更低）
+        </p>
         <div class="mob-pairing-hdr">
-          <h2>CampusStream Mobile</h2>
-          <span class="mob-pill" data-testid="pairing-host-name">Detecting host...</span>
+          <h2>CampusStream 移动网页端</h2>
+          <span class="mob-pill" data-testid="pairing-host-name">正在探测主机...</span>
         </div>
 
         <form class="mob-pairing-form" data-testid="pairing-form">
           <label>
-            PIN or Pairing URI (<code>campusrdp://v1/...</code>)
-            <input type="text" data-testid="pairing-input" autocomplete="off" placeholder="Enter 6-digit PIN or paste URI" />
+            配对码或连接码（<code>campusrdp://v2/...</code> / <code>v1</code>）
+            <input type="text" data-testid="pairing-input" autocomplete="off" placeholder="输入 6 位配对码或粘贴连接码" />
           </label>
           <div class="mob-pairing-actions">
-            <button type="submit" class="mob-btn mob-btn-primary" data-testid="btn-pair-connect">Connect</button>
-            <button type="button" class="mob-btn mob-btn-primary" data-testid="reconnect-btn" hidden>Reconnect</button>
-            <button type="button" class="mob-btn" data-testid="btn-qr-scan" hidden>Scan QR</button>
+            <button type="submit" class="mob-btn mob-btn-primary" data-testid="btn-pair-connect">连接</button>
+            <button type="button" class="mob-btn mob-btn-primary" data-testid="reconnect-btn" hidden>重新连接</button>
+            <button type="button" class="mob-btn" data-testid="btn-qr-scan" hidden>扫码连接</button>
           </div>
           <p class="mob-pairing-err" data-testid="pairing-err" hidden></p>
         </form>
 
         <div class="mob-qr-box" data-testid="pairing-qr-box" style="display:flex;align-items:center;gap:12px;">
           <div data-testid="pairing-qr-slot">${buildDeterministicQrSvg(globalThis.location?.href || 'campusrdp://v1/')}</div>
-          <div style="font-size:12px;color:var(--muted);">Scan QR or enter PIN / campusrdp://v1/ URI to pair over campus LAN.</div>
+          <div style="font-size:12px;color:var(--muted);">使用客户端扫码，或输入 6 位配对码 / 连接码通过校园内网直连。</div>
         </div>
 
         <video class="mob-qr-video" data-testid="qr-video" playsinline muted hidden></video>
 
         <div class="mob-ca-box" data-testid="ca-box">
           <div class="mob-ca-row">
-            <strong>HTTPS / WebCodecs Trust Helper</strong>
-            <a class="mob-btn" href="/ca.crt" download="campusstream-root-ca.crt" data-testid="btn-ca-download">Download /ca.crt</a>
+            <strong>HTTPS / WebCodecs 证书信任向导</strong>
+            <a class="mob-btn" href="/ca.crt" download="campusstream-root-ca.crt" data-testid="btn-ca-download">下载根证书 /ca.crt</a>
           </div>
-          <p class="mob-ca-fp" data-testid="ca-fingerprint">SHA-256: --</p>
+          <p class="mob-ca-fp" data-testid="ca-fingerprint">证书指纹 SHA-256：--</p>
           <details>
-            <summary>Install Root CA on Android / iOS</summary>
+            <summary>在 Android / iOS 浏览器安装根证书</summary>
             <ul class="mob-ca-steps" data-testid="ca-steps"></ul>
           </details>
         </div>
@@ -155,26 +158,29 @@ export class PairingUI {
       if (pairingRes.ok) {
         this.pairingInfo = await pairingRes.json();
         const sha = this.pairingInfo?.caTrust?.sha256 || this.pairingInfo?.certSha256 || this.statusInfo?.tls?.certSha256 || '--';
-        this.el.caFp.textContent = `SHA-256: ${sha}`;
-        const steps = [
-          ...(this.pairingInfo?.caTrust?.android || []),
-          ...(this.pairingInfo?.caTrust?.ios || []),
+        this.el.caFp.textContent = `证书指纹 SHA-256：${sha}`;
+        const zhSteps = [
+          '原生客户端免装证书：Android / Windows 原生安装包已内置 SHA-256 指纹校验，无需手动安装此根证书。',
+          '此根证书仅限局域网私有网段使用（有效期 365 天，已启用 RFC 5280 nameConstraints 约束）。',
+          `Android 浏览器：下载 /ca.crt（SHA-256：${sha}），进入「设置 -> 安全与隐私 -> 更多安全设置 -> 加密与凭据 -> 安装证书 -> CA 证书」选择安装。`,
+          'iOS Safari：使用 Safari 访问并下载 /ca.crt 允许下载描述文件 ->「设置 -> 通用 -> VPN与设备管理」安装配置 ->「关于本机 -> 证书信任设置」开启完全信任。',
         ];
         this.el.caSteps.innerHTML = '';
-        for (const s of steps) {
+        for (const s of zhSteps) {
           const li = document.createElement('li');
           li.textContent = s;
           this.el.caSteps.appendChild(li);
         }
-        // Pre-fill PIN automatically only when running on authorized loopback/same-host bundle
-        if (!this.pairingInfo.redacted && this.pairingInfo.bundle?.pin && !this.el.input.value) {
-          this.el.input.value = this.pairingInfo.bundle.pin;
+        // Pre-fill pairCode/PIN automatically only when running on authorized loopback/same-host bundle
+        const autoCode = this.pairingInfo.bundle?.pairCode || this.pairingInfo.bundle?.pin;
+        if (!this.pairingInfo.redacted && autoCode && !this.el.input.value) {
+          this.el.input.value = autoCode;
         }
         if (this.el.qrSlot) {
           if (this.pairingInfo?.qr?.dataUrl) {
             const img = document.createElement('img');
             img.dataset.testid = 'pairing-qr';
-            img.alt = 'Pairing QR Code';
+            img.alt = '配对二维码';
             img.width = 112;
             img.height = 112;
             img.style.borderRadius = '8px';
@@ -193,7 +199,7 @@ export class PairingUI {
           this.statusInfo?.hostName ||
           this.pairingInfo?.hostName ||
           this.pairingInfo?.bundle?.hostName ||
-          'Host';
+          '主机';
         const resolvedPort =
           this.statusInfo?.ports?.https ||
           this.pairingInfo?.endpoints?.[0]?.httpsPort ||
@@ -203,7 +209,7 @@ export class PairingUI {
           : resolvedHostName;
       }
     } catch (err) {
-      this.setError(`Unable to query host /api/status: ${err.message}`);
+      this.setError(`无法查询主机状态 (/api/status)：${err.message}`);
     }
   }
 
@@ -243,7 +249,7 @@ export class PairingUI {
       };
       requestAnimationFrame(scanLoop);
     } catch (err) {
-      this.setError(`QR camera unavailable: ${err.message}`);
+      this.setError(`无法调用摄像头扫码：${err.message}`);
     }
   }
 

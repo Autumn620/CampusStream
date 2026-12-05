@@ -5,19 +5,11 @@ import {
   verifyPinHash,
   verifyPinConstantTime,
 } from '../network/index.js';
+import { normalizeRemoteIp } from './trusted_devices.js';
 
-export function normalizeRemoteIp(remoteAddress) {
-  if (!remoteAddress || typeof remoteAddress !== 'string') return '';
-  let ip = remoteAddress.trim();
-  if (ip.startsWith('::ffff:')) {
-    ip = ip.slice(7);
-  }
-  const zoneIdx = ip.indexOf('%');
-  if (zoneIdx >= 0) {
-    ip = ip.slice(0, zoneIdx);
-  }
-  return ip;
-}
+export { normalizeRemoteIp };
+
+export const DEFAULT_PAIR_CODE_TTL_MS = 300_000;
 
 export function isLoopbackIp(remoteAddress) {
   const ip = normalizeRemoteIp(remoteAddress);
@@ -140,6 +132,11 @@ export class AuthManager {
     pin = null,
     pinDigits = 6,
     pinTtlMs = null,
+    pairCode = null,
+    pairCodeDigits = 6,
+    pairCodeTtlMs = DEFAULT_PAIR_CODE_TTL_MS,
+    allowUnattendedFixedPin = true,
+    trustedDeviceStore = null,
     sessionTtlMs = 12 * 3600_000,
     slidingSession = true,
     maxFailures = 5,
@@ -170,6 +167,9 @@ export class AuthManager {
     this._globalFailureWindowMs = Math.max(1000, Number(globalFailureWindowMs) || 60_000);
     this._globalLockDurationMs = Math.max(1000, Number(globalLockDurationMs) || 120_000);
     this._onAuditEvent = typeof onAuditEvent === 'function' ? onAuditEvent : null;
+    this._rejectWeakPin = Boolean(rejectWeakPin);
+    this._allowUnattendedFixedPin = allowUnattendedFixedPin !== false;
+    this._trustedDeviceStore = trustedDeviceStore || null;
 
     let parsedPinTtlMs = null;
     if (pinTtlMs !== undefined && pinTtlMs !== null && pinTtlMs !== '') {
@@ -191,7 +191,7 @@ export class AuthManager {
     if (resolvedPin.length < 4) {
       throw new Error('PIN must be at least 4 characters');
     }
-    if (rejectWeakPin && isWeakPin(resolvedPin)) {
+    if (this._rejectWeakPin && isWeakPin(resolvedPin)) {
       const err = new Error('PIN is too weak');
       err.code = 'ERR_WEAK_PIN';
       throw err;
@@ -199,6 +199,31 @@ export class AuthManager {
 
     this._pin = resolvedPin;
     this._pinHash = hashPin(resolvedPin);
+
+    const parsedPairTtlMs = Number(pairCodeTtlMs);
+    if (!Number.isFinite(parsedPairTtlMs) || parsedPairTtlMs <= 0) {
+      throw new Error(`Invalid pairCodeTtlMs: ${pairCodeTtlMs}`);
+    }
+    this._pairCodeDigits = pairCodeDigits;
+    this._pairCodeTtlMs = parsedPairTtlMs;
+    const hasExplicitPairCode =
+      pairCode !== undefined && pairCode !== null && String(pairCode).trim().length > 0;
+    const initialPairCode = hasExplicitPairCode
+      ? String(pairCode).trim()
+      : generateStrongPin(pairCodeDigits);
+    if (initialPairCode.length < 4) {
+      throw new Error('Pair code must be at least 4 characters');
+    }
+    if (this._rejectWeakPin && isWeakPin(initialPairCode)) {
+      const err = new Error('Pair code is too weak');
+      err.code = 'ERR_WEAK_PIN';
+      throw err;
+    }
+    this._pairCode = initialPairCode;
+    this._pairCodeHash = hashPin(initialPairCode);
+    this._pairCodeCreatedAtMs = this._pinCreatedAtMs;
+    this._pairCodeExpiresAtMs = this._pairCodeCreatedAtMs + this._pairCodeTtlMs;
+
     this._sessions = new Map();
     this._failuresByIp = new Map();
     this._globalFailureTimestamps = [];
@@ -207,6 +232,77 @@ export class AuthManager {
 
   getPin() {
     return this._pin;
+  }
+
+  isUnattendedFixedPinAllowed() {
+    return this._allowUnattendedFixedPin;
+  }
+
+  setAllowUnattendedFixedPin(enabled) {
+    this._allowUnattendedFixedPin = Boolean(enabled);
+    return this._allowUnattendedFixedPin;
+  }
+
+  getTrustedDeviceStore() {
+    return this._trustedDeviceStore;
+  }
+
+  setTrustedDeviceStore(store) {
+    this._trustedDeviceStore = store || null;
+  }
+
+  getPairCodeInfo({ autoRotateIfExpired = false } = {}) {
+    const now = this._nowFn();
+    if (autoRotateIfExpired && now >= this._pairCodeExpiresAtMs) {
+      return this.rotatePairCode();
+    }
+    const remainingMs = Math.max(0, this._pairCodeExpiresAtMs - now);
+    return {
+      pairCode: this._pairCode,
+      expiresAtMs: this._pairCodeExpiresAtMs,
+      remainingMs,
+    };
+  }
+
+  rotatePairCode({ pairCode = null } = {}) {
+    const now = this._nowFn();
+    const prev = this._pairCode;
+    let nextCode;
+    if (pairCode !== undefined && pairCode !== null && String(pairCode).trim().length > 0) {
+      nextCode = String(pairCode).trim();
+      if (nextCode.length < 4) {
+        throw new Error('Pair code must be at least 4 characters');
+      }
+      if (this._rejectWeakPin && isWeakPin(nextCode)) {
+        const err = new Error('Pair code is too weak');
+        err.code = 'ERR_WEAK_PIN';
+        throw err;
+      }
+    } else {
+      for (let i = 0; i < 32; i += 1) {
+        const cand = generateStrongPin(this._pairCodeDigits);
+        if (cand !== prev) {
+          nextCode = cand;
+          break;
+        }
+      }
+      if (!nextCode) {
+        nextCode = generateStrongPin(this._pairCodeDigits);
+      }
+    }
+
+    this._pairCode = nextCode;
+    this._pairCodeHash = hashPin(nextCode);
+    this._pairCodeCreatedAtMs = now;
+    this._pairCodeExpiresAtMs = now + this._pairCodeTtlMs;
+    this._emitAudit('pair_code_rotated', {
+      now,
+      remoteIp: '127.0.0.1',
+      clientType: 'host',
+      clientName: '',
+      reason: '',
+    });
+    return this.getPairCodeInfo();
   }
 
   _pruneExpiredSessions(now = this._nowFn()) {
@@ -239,6 +335,8 @@ export class AuthManager {
       reason: String(reason || ''),
     };
     if (extra.scope) payload.scope = String(extra.scope);
+    if (extra.deviceId) payload.deviceId = String(extra.deviceId);
+    if (extra.authMethod) payload.authMethod = String(extra.authMethod);
     if (extra.retryAfterMs !== undefined) payload.retryAfterMs = Number(extra.retryAfterMs);
     if (extra.remainingAttempts !== undefined) {
       payload.remainingAttempts = Number(extra.remainingAttempts);
@@ -309,8 +407,7 @@ export class AuthManager {
     return { key, state };
   }
 
-  verifyPin(candidatePin, remoteIp = 'unknown', meta = {}) {
-    const now = this._nowFn();
+  _checkActiveLocks(remoteIp, meta, now) {
     this._pruneGlobalFailures(now);
     const { key, state } = this._getIpFailureState(remoteIp, now);
 
@@ -321,17 +418,23 @@ export class AuthManager {
         remoteIp: key,
         clientType: meta?.clientType,
         clientName: meta?.clientName,
+        deviceId: meta?.deviceId,
         reason: 'ERR_AUTH_LOCKED_GLOBAL',
         scope: 'global',
         retryAfterMs,
       });
       return {
-        ok: false,
-        statusCode: 429,
-        error: 'ERR_AUTH_LOCKED',
-        scope: 'global',
-        retryAfterMs,
-        remainingAttempts: 0,
+        locked: true,
+        key,
+        state,
+        response: {
+          ok: false,
+          statusCode: 429,
+          error: 'ERR_AUTH_LOCKED',
+          scope: 'global',
+          retryAfterMs,
+          remainingAttempts: 0,
+        },
       };
     }
 
@@ -343,55 +446,30 @@ export class AuthManager {
         remoteIp: key,
         clientType: meta?.clientType,
         clientName: meta?.clientName,
+        deviceId: meta?.deviceId,
         reason: 'ERR_AUTH_LOCKED_IP',
         scope: 'ip',
         retryAfterMs,
       });
       return {
-        ok: false,
-        statusCode: 429,
-        error: 'ERR_AUTH_LOCKED',
-        scope: 'ip',
-        retryAfterMs,
-        remainingAttempts: 0,
+        locked: true,
+        key,
+        state,
+        response: {
+          ok: false,
+          statusCode: 429,
+          error: 'ERR_AUTH_LOCKED',
+          scope: 'ip',
+          retryAfterMs,
+          remainingAttempts: 0,
+        },
       };
     }
 
-    if (this._pinExpiresAtMs !== null && now >= this._pinExpiresAtMs) {
-      this._emitAudit('auth_fail', {
-        now,
-        remoteIp: key,
-        clientType: meta?.clientType,
-        clientName: meta?.clientName,
-        reason: 'ERR_PIN_EXPIRED',
-      });
-      return {
-        ok: false,
-        statusCode: 401,
-        error: 'ERR_PIN_EXPIRED',
-        remainingAttempts: Math.max(0, this._maxFailures - state.count),
-      };
-    }
+    return { locked: false, key, state };
+  }
 
-    const candidateStr =
-      candidatePin !== undefined && candidatePin !== null ? String(candidatePin) : '';
-    const matched =
-      candidateStr.length > 0 &&
-      verifyPinConstantTime(candidateStr, this._pin) &&
-      verifyPinHash(candidateStr, this._pinHash);
-
-    if (matched) {
-      this._failuresByIp.delete(key);
-      this._emitAudit('auth_success', {
-        now,
-        remoteIp: key,
-        clientType: meta?.clientType,
-        clientName: meta?.clientName,
-        reason: '',
-      });
-      return { ok: true, statusCode: 200 };
-    }
-
+  _recordAuthFailure(key, state, meta, now, failureErrorCode) {
     if (state.count === 0) {
       state.firstFailureAtMs = now;
     }
@@ -412,6 +490,7 @@ export class AuthManager {
           remoteIp: key,
           clientType: meta?.clientType,
           clientName: meta?.clientName,
+          deviceId: meta?.deviceId,
           reason: 'ERR_AUTH_LOCKED_IP',
           scope: 'ip',
           retryAfterMs: ipLockMs,
@@ -434,6 +513,7 @@ export class AuthManager {
         remoteIp: key,
         clientType: meta?.clientType,
         clientName: meta?.clientName,
+        deviceId: meta?.deviceId,
         reason: 'ERR_AUTH_LOCKED_GLOBAL',
         scope: 'global',
         retryAfterMs: this._globalLockDurationMs,
@@ -459,24 +539,145 @@ export class AuthManager {
       remoteIp: key,
       clientType: meta?.clientType,
       clientName: meta?.clientName,
-      reason: 'ERR_INVALID_PIN',
+      deviceId: meta?.deviceId,
+      reason: failureErrorCode,
       remainingAttempts,
     });
     return {
       ok: false,
       statusCode: 401,
-      error: 'ERR_INVALID_PIN',
+      error: failureErrorCode,
       remainingAttempts,
     };
   }
 
-  issueSession({ remoteIp = 'unknown', clientType = 'unknown', clientName = '' } = {}) {
+  _verifySecretCode({
+    candidate,
+    expected,
+    expectedHash,
+    expiresAtMs,
+    expiredErrorCode,
+    invalidErrorCode,
+    authMethod,
+    remoteIp,
+    meta,
+    onMatch,
+  }) {
+    const now = this._nowFn();
+    const lockCheck = this._checkActiveLocks(remoteIp, meta, now);
+    if (lockCheck.locked) {
+      return lockCheck.response;
+    }
+    const { key, state } = lockCheck;
+
+    if (expiresAtMs !== null && expiresAtMs !== undefined && now >= expiresAtMs) {
+      this._emitAudit('auth_fail', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        deviceId: meta?.deviceId,
+        reason: expiredErrorCode,
+      });
+      return {
+        ok: false,
+        statusCode: 401,
+        error: expiredErrorCode,
+        remainingAttempts: Math.max(0, this._maxFailures - state.count),
+      };
+    }
+
+    const candidateStr =
+      candidate !== undefined && candidate !== null ? String(candidate) : '';
+    const matched =
+      candidateStr.length > 0 &&
+      verifyPinConstantTime(candidateStr, expected) &&
+      verifyPinHash(candidateStr, expectedHash);
+
+    if (matched) {
+      this._failuresByIp.delete(key);
+      this._emitAudit('auth_success', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        deviceId: meta?.deviceId,
+        authMethod,
+        reason: '',
+      });
+      if (typeof onMatch === 'function') {
+        onMatch();
+      }
+      return { ok: true, statusCode: 200 };
+    }
+
+    return this._recordAuthFailure(key, state, meta, now, invalidErrorCode);
+  }
+
+  verifyPin(candidatePin, remoteIp = 'unknown', meta = {}) {
+    if (!this._allowUnattendedFixedPin) {
+      const now = this._nowFn();
+      const key = normalizeRemoteIp(remoteIp) || 'unknown';
+      this._emitAudit('auth_fail', {
+        now,
+        remoteIp: key,
+        clientType: meta?.clientType,
+        clientName: meta?.clientName,
+        reason: 'ERR_FIXED_PIN_DISABLED',
+      });
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'ERR_FIXED_PIN_DISABLED',
+      };
+    }
+
+    return this._verifySecretCode({
+      candidate: candidatePin,
+      expected: this._pin,
+      expectedHash: this._pinHash,
+      expiresAtMs: this._pinExpiresAtMs,
+      expiredErrorCode: 'ERR_PIN_EXPIRED',
+      invalidErrorCode: 'ERR_INVALID_PIN',
+      authMethod: 'pin',
+      remoteIp,
+      meta,
+    });
+  }
+
+  verifyPairCode(candidateCode, remoteIp = 'unknown', meta = {}) {
+    const shouldConsume = meta?.consume !== false;
+    return this._verifySecretCode({
+      candidate: candidateCode,
+      expected: this._pairCode,
+      expectedHash: this._pairCodeHash,
+      expiresAtMs: this._pairCodeExpiresAtMs,
+      expiredErrorCode: 'ERR_PAIR_CODE_EXPIRED',
+      invalidErrorCode: 'ERR_INVALID_PAIR_CODE',
+      authMethod: 'pair_code',
+      remoteIp,
+      meta,
+      onMatch: () => {
+        if (shouldConsume) {
+          this.rotatePairCode();
+        }
+      },
+    });
+  }
+
+  issueSession({
+    remoteIp = 'unknown',
+    clientType = 'unknown',
+    clientName = '',
+    deviceId = null,
+  } = {}) {
     const now = this._nowFn();
     this._pruneExpiredSessions(now);
     const sessionToken = crypto.randomBytes(32).toString('base64url');
     const session = {
       token: sessionToken,
       clientId: crypto.randomUUID(),
+      deviceId: deviceId ? String(deviceId) : null,
       remoteIp: normalizeRemoteIp(remoteIp),
       clientType: String(clientType || 'unknown'),
       clientName: String(clientName || ''),
@@ -501,6 +702,96 @@ export class AuthManager {
     };
   }
 
+  authenticatePairCode(candidateCode, remoteIp = 'unknown', meta = {}) {
+    const res = this.verifyPairCode(candidateCode, remoteIp, meta);
+    if (!res.ok) return res;
+    const session = this.issueSession({ remoteIp, ...meta });
+    return {
+      ok: true,
+      statusCode: 200,
+      sessionToken: session.token,
+      expiresAtMs: session.expiresAtMs,
+      session,
+    };
+  }
+
+  authenticateDeviceToken(deviceId, deviceToken, remoteIp = 'unknown', meta = {}) {
+    const now = this._nowFn();
+    const safeMeta = {
+      ...meta,
+      deviceId: deviceId !== undefined && deviceId !== null ? String(deviceId) : '',
+    };
+    const lockCheck = this._checkActiveLocks(remoteIp, safeMeta, now);
+    if (lockCheck.locked) {
+      return lockCheck.response;
+    }
+    const { key, state } = lockCheck;
+
+    if (!this._trustedDeviceStore) {
+      return this._recordAuthFailure(
+        key,
+        state,
+        safeMeta,
+        now,
+        'ERR_INVALID_DEVICE_TOKEN'
+      );
+    }
+
+    const verifyRes = this._trustedDeviceStore.verifyDevice(deviceId, deviceToken, remoteIp);
+    if (!verifyRes.ok) {
+      if (verifyRes.error === 'ERR_DEVICE_REVOKED') {
+        this._emitAudit('auth_fail', {
+          now,
+          remoteIp: key,
+          clientType: meta?.clientType,
+          clientName: meta?.clientName,
+          deviceId: safeMeta.deviceId,
+          reason: 'ERR_DEVICE_REVOKED',
+        });
+        return {
+          ok: false,
+          statusCode: 403,
+          error: 'ERR_DEVICE_REVOKED',
+        };
+      }
+      return this._recordAuthFailure(
+        key,
+        state,
+        safeMeta,
+        now,
+        'ERR_INVALID_DEVICE_TOKEN'
+      );
+    }
+
+    this._failuresByIp.delete(key);
+    const resolvedDeviceId = verifyRes.device?.deviceId || safeMeta.deviceId;
+    const resolvedType = meta?.clientType || verifyRes.device?.deviceType || 'unknown';
+    const resolvedName = meta?.clientName || verifyRes.device?.deviceName || '';
+    const session = this.issueSession({
+      remoteIp,
+      clientType: resolvedType,
+      clientName: resolvedName,
+      deviceId: resolvedDeviceId,
+    });
+    this._emitAudit('auth_success', {
+      now,
+      remoteIp: key,
+      clientType: resolvedType,
+      clientName: resolvedName,
+      deviceId: resolvedDeviceId,
+      authMethod: 'device_token',
+      reason: '',
+    });
+    return {
+      ok: true,
+      statusCode: 200,
+      sessionToken: session.token,
+      expiresAtMs: session.expiresAtMs,
+      session,
+      device: verifyRes.device,
+    };
+  }
+
   validateToken(token) {
     if (!token || typeof token !== 'string') return null;
     const now = this._nowFn();
@@ -520,6 +811,19 @@ export class AuthManager {
   revokeToken(token) {
     if (!token || typeof token !== 'string') return false;
     return this._sessions.delete(token);
+  }
+
+  revokeDeviceSessions(deviceId) {
+    if (!deviceId || typeof deviceId !== 'string') return [];
+    const target = deviceId.trim();
+    const revoked = [];
+    for (const [token, sess] of this._sessions.entries()) {
+      if (sess.deviceId === target) {
+        this._sessions.delete(token);
+        revoked.push(token);
+      }
+    }
+    return revoked;
   }
 
   revokeAllSessions() {

@@ -6,3 +6,5 @@ export * from './rendezvous.js';
 export * from './mdns.js';
 export * from './tls_ca.js';
 export * from './proxy_guard.js';
+export * from './connectivity_check.js';
+export * from './wol.js';

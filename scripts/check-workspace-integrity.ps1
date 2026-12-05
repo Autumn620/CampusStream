@@ -75,6 +75,7 @@ $requiredFiles = @(
 
 $allowedTopLevelEntries = @(
     '.git',
+    '.github',
     '.gitignore',
     '.pytest_cache',
     '.venv',

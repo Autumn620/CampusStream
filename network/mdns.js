@@ -1,7 +1,7 @@
 import dgram from 'node:dgram';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
-import { classifyIpv4Address, isVirtualAdapterMetadata } from './nic_classifier.js';
+import { classifyIpv4Address, isVirtualAdapterMetadata, normalizeMac } from './nic_classifier.js';
 
 export const MDNS_SERVICE_TYPE = '_campusrdp._udp.local';
 export const MDNS_MULTICAST_ADDR = '224.0.0.251';
@@ -137,6 +137,7 @@ export function encodeMdnsAnnouncement({
   ifIndex = 0,
   kind = 'ethernet',
   certSha256 = '',
+  mac = '',
   ttl = 120,
 }) {
   if (!hostId || !net.isIPv4(ip)) {
@@ -168,6 +169,7 @@ export function encodeMdnsAnnouncement({
     Buffer.concat([srvHead, srvTarget])
   );
 
+  const normalizedMac = normalizeMac(mac);
   // Explicitly NEVER include `pin` in mDNS TXT records
   const txtEntries = [
     'v=1',
@@ -179,6 +181,9 @@ export function encodeMdnsAnnouncement({
     `kind=${kind}`,
     `certSha256=${certSha256}`,
   ];
+  if (normalizedMac) {
+    txtEntries.push(`mac=${normalizedMac}`);
+  }
   const txtRec = encodeRecord(
     instanceName,
     DNS_TYPE_TXT,
@@ -297,6 +302,7 @@ export function decodeMdnsPacket(buf) {
     const srvPort = parsePortOrNull(srvRec?.value?.port);
     const txtHttpsPort = txtMap.httpsPort !== undefined ? parsePortOrNull(txtMap.httpsPort) : srvPort;
 
+    const parsedMac = normalizeMac(txtMap.mac);
     parsedService = {
       service: MDNS_SERVICE_TYPE,
       instanceName,
@@ -308,6 +314,7 @@ export function decodeMdnsPacket(buf) {
       ifIndex: parseNonNegIntOrNull(txtMap.ifIndex),
       kind: txtMap.kind || null,
       certSha256: txtMap.certSha256 || null,
+      ...(parsedMac ? { mac: parsedMac } : {}),
     };
   }
 
@@ -326,6 +333,7 @@ export function createMdnsService({
   allowLoopback = false,
   allowCgnat = false,
   allowWan = false,
+  allowCampusVpn = false,
   port = MDNS_PORT,
   multicastAddress = MDNS_MULTICAST_ADDR,
   multicastLoopback = false,
@@ -343,7 +351,7 @@ export function createMdnsService({
       continue;
     }
     const isLoopback = cls.category === 'loopback';
-    if (!(allowLoopback && isLoopback) && isVirtualAdapterMetadata(nic)) {
+    if (!(allowLoopback && isLoopback) && isVirtualAdapterMetadata(nic, { allowCampusVpn })) {
       diagnostics.push({ nic: ip || nic?.name || null, status: 'skipped', reason: 'VIRTUAL_ADAPTER' });
       continue;
     }
@@ -452,6 +460,7 @@ export function createMdnsService({
           ip: hostMeta.ip || nic.ipv4,
           ifIndex: hostMeta.ifIndex ?? nic.ifIndex,
           kind: hostMeta.kind ?? nic.kind ?? (nic.isWireless ? 'wifi' : 'ethernet'),
+          mac: hostMeta.mac ?? nic.mac ?? '',
         });
         sock.send(pkt, port, multicastAddress);
         sentCount += 1;
