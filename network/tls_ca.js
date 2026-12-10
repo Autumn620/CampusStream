@@ -610,5 +610,11 @@ export function getCaTrustInstructions({ downloadUrl = '/ca.crt', sha256 = '' } 
       'Open Settings -> General -> VPN & Device Management -> Install the CampusStream Local Root CA profile.',
       'Open Settings -> General -> About -> Certificate Trust Settings and toggle ON full trust for CampusStream Local Root CA.',
     ],
+    harmonyos: [
+      `${appNote} ${scopeNote}`,
+      `在 HarmonyOS 5/6 平板「华为浏览器」点击一键下载 ${downloadUrl}${fpNote}（安装用户 CA 证书前须先设置平板锁屏密码/PIN，否则系统无法导入）。`,
+      '打开平板「设置 -> 安全与隐私 -> 更多安全设置 -> 加密和凭据 -> 安装证书 -> CA 证书」，如弹出风险提示请点击「仍然安装」，选中刚下载的 campusstream-root-ca.crt 并确认信任。',
+      '安装完成后彻底重启华为浏览器，再打开 https://<主机IP>:<端口>/harmony/（确认地址栏安全锁正常，并可添加到桌面以全屏 PWA 运行）。',
+    ],
   };
 }

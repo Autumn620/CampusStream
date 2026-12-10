@@ -248,7 +248,7 @@ export class ClockSyncClient {
   }
 }
 
-function decodeBase64UrlToUtf8(b64url) {
+function decodeBase64UrlToUtf8(b64url, uriVersion = 1) {
   try {
     const norm = b64url.replace(/-/g, '+').replace(/_/g, '/');
     const padLen = (4 - (norm.length % 4)) % 4;
@@ -260,16 +260,37 @@ function decodeBase64UrlToUtf8(b64url) {
     }
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    throw new Error('Invalid or malformed campusrdp://v1 URI payload');
+    throw new Error(`Invalid or malformed campusrdp://v${uriVersion} URI payload`);
   }
 }
 
-function validatePairingBundle(obj) {
+export function isPairingBundleExpired(bundle, nowMs = Date.now()) {
+  if (!bundle || typeof bundle !== 'object') return false;
+  if (bundle.v !== 2) return false;
+  if (bundle.expiresAt === undefined || bundle.expiresAt === null) return false;
+  const exp = Number(bundle.expiresAt);
+  if (!Number.isFinite(exp)) return true;
+  return nowMs >= exp;
+}
+
+function isValidMacFormat(mac) {
+  if (typeof mac !== 'string') return false;
+  const hex = mac.replace(/[:\-.]/g, '').trim();
+  return /^[0-9a-fA-F]{12}$/.test(hex);
+}
+
+function validatePairingBundle(
+  obj,
+  { expectedVersion = null, rejectExpired = false, nowMs = Date.now() } = {}
+) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
     throw new Error('Invalid pairing bundle object');
   }
-  if (obj.v !== 1 || !Array.isArray(obj.endpoints) || obj.endpoints.length === 0) {
+  if ((obj.v !== 1 && obj.v !== 2) || !Array.isArray(obj.endpoints) || obj.endpoints.length === 0) {
     throw new Error('Invalid pairing bundle: missing version or endpoints');
+  }
+  if (expectedVersion !== null && obj.v !== expectedVersion) {
+    throw new Error(`Invalid pairing bundle: version mismatch (expected v${expectedVersion}, got v${obj.v})`);
   }
   for (let i = 0; i < obj.endpoints.length; i += 1) {
     const ep = obj.endpoints[i];
@@ -279,8 +300,57 @@ function validatePairingBundle(obj) {
     if (typeof ep.ip !== 'string' || ep.ip.trim().length === 0) {
       throw new Error(`Invalid pairing endpoint ip at index ${i}`);
     }
-    if (!Number.isInteger(ep.httpsPort) || ep.httpsPort < 1 || ep.httpsPort > 65535) {
+    const epHttpsPort = ep.httpsPort !== undefined ? ep.httpsPort : obj.v === 2 ? obj.httpsPort : undefined;
+    if (!Number.isInteger(epHttpsPort) || epHttpsPort < 1 || epHttpsPort > 65535) {
       throw new Error(`Invalid pairing endpoint httpsPort at index ${i}`);
+    }
+    if (ep.udpPort !== undefined && ep.udpPort !== null) {
+      if (!Number.isInteger(ep.udpPort) || ep.udpPort < 1 || ep.udpPort > 65535) {
+        throw new Error(`Invalid pairing endpoint udpPort at index ${i}`);
+      }
+    }
+  }
+  if (obj.v === 2) {
+    const rawPairCode = obj.pairCode !== undefined && obj.pairCode !== null ? obj.pairCode : obj.pin;
+    if (typeof rawPairCode !== 'string' || rawPairCode.trim().length < 4) {
+      throw new Error('Invalid v2 pairing bundle: missing pairCode');
+    }
+    if (obj.hostId !== undefined && obj.hostId !== null && (typeof obj.hostId !== 'string' || !obj.hostId.trim())) {
+      throw new Error('Invalid v2 pairing bundle: invalid hostId');
+    }
+    if (
+      obj.hostName !== undefined &&
+      obj.hostName !== null &&
+      (typeof obj.hostName !== 'string' || !obj.hostName.trim())
+    ) {
+      throw new Error('Invalid v2 pairing bundle: invalid hostName');
+    }
+    if (obj.httpsPort !== undefined && obj.httpsPort !== null) {
+      if (!Number.isInteger(obj.httpsPort) || obj.httpsPort < 1 || obj.httpsPort > 65535) {
+        throw new Error('Invalid v2 pairing bundle: invalid httpsPort');
+      }
+    }
+    if (obj.udpPort !== undefined && obj.udpPort !== null) {
+      if (!Number.isInteger(obj.udpPort) || obj.udpPort < 1 || obj.udpPort > 65535) {
+        throw new Error('Invalid v2 pairing bundle: invalid udpPort');
+      }
+    }
+    if (obj.certSha256 !== undefined && obj.certSha256 !== null && typeof obj.certSha256 !== 'string') {
+      throw new Error('Invalid v2 pairing bundle: invalid certSha256');
+    }
+    if (obj.expiresAt !== undefined && obj.expiresAt !== null) {
+      const exp = Number(obj.expiresAt);
+      if (!Number.isFinite(exp) || exp <= 0) {
+        throw new Error('Invalid v2 pairing bundle: invalid expiresAt');
+      }
+      if (rejectExpired && nowMs >= exp) {
+        const err = new Error('Pairing bundle has expired');
+        err.code = 'ERR_BUNDLE_EXPIRED';
+        throw err;
+      }
+    }
+    if (obj.mac !== undefined && obj.mac !== null && obj.mac !== '' && !isValidMacFormat(obj.mac)) {
+      throw new Error('Invalid v2 pairing bundle: invalid mac');
     }
   }
   return obj;
@@ -288,13 +358,14 @@ function validatePairingBundle(obj) {
 
 /**
  * Pure-browser parser for pairing input:
+ * - campusrdp://v2/<base64url> or campusrdp://v2/connect?d=<base64url>
  * - campusrdp://v1/<base64url> or campusrdp://v1/connect?d=<base64url>
  * - JSON bundle string or object
- * - 4..16 char PIN string
+ * - 4..16 char PIN / pairCode string
  */
-export function parsePairingInputBrowser(raw) {
+export function parsePairingInputBrowser(raw, options = {}) {
   if (raw && typeof raw === 'object') {
-    validatePairingBundle(raw);
+    validatePairingBundle(raw, options);
     return { kind: 'bundle', bundle: raw };
   }
 
@@ -305,33 +376,42 @@ export function parsePairingInputBrowser(raw) {
 
   if (trimmed.startsWith('campusrdp://')) {
     let b64 = null;
-    if (trimmed.startsWith('campusrdp://v1/connect?')) {
-      let u;
-      try {
-        u = new URL(trimmed);
-      } catch {
-        throw new Error('Invalid or malformed campusrdp://v1 URI');
+    let uriVersion = null;
+    for (const ver of [2, 1]) {
+      const prefix = `campusrdp://v${ver}/`;
+      if (trimmed.startsWith(`${prefix}connect?`)) {
+        uriVersion = ver;
+        let u;
+        try {
+          u = new URL(trimmed);
+        } catch {
+          throw new Error(`Invalid or malformed campusrdp://v${ver} URI`);
+        }
+        b64 = u.searchParams.get('d');
+        break;
       }
-      b64 = u.searchParams.get('d');
-    } else if (trimmed.startsWith('campusrdp://v1/')) {
-      b64 = trimmed.slice('campusrdp://v1/'.length);
+      if (trimmed.startsWith(prefix)) {
+        uriVersion = ver;
+        b64 = trimmed.slice(prefix.length);
+        break;
+      }
     }
-    if (!b64) {
-      throw new Error('Invalid or malformed campusrdp://v1 URI');
+    if (uriVersion === null || !b64) {
+      throw new Error(`Invalid or malformed campusrdp://v${uriVersion ?? 1} URI`);
     }
     let obj;
     try {
-      obj = JSON.parse(decodeBase64UrlToUtf8(b64));
+      obj = JSON.parse(decodeBase64UrlToUtf8(b64, uriVersion));
     } catch {
-      throw new Error('Invalid or malformed campusrdp://v1 URI payload');
+      throw new Error(`Invalid or malformed campusrdp://v${uriVersion} URI payload`);
     }
-    validatePairingBundle(obj);
+    validatePairingBundle(obj, { ...options, expectedVersion: uriVersion });
     return { kind: 'bundle', bundle: obj };
   }
 
   if (trimmed.startsWith('{')) {
     const obj = JSON.parse(trimmed);
-    validatePairingBundle(obj);
+    validatePairingBundle(obj, options);
     return { kind: 'bundle', bundle: obj };
   }
 

@@ -3,12 +3,10 @@ package com.campusstream.android.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
-import android.view.Surface
-import android.view.SurfaceHolder
+import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -21,9 +19,15 @@ import com.campusstream.android.R
 import com.campusstream.android.input.SessionInputBridge
 import com.campusstream.android.input.TouchInputHandler.ModifierState
 import com.campusstream.android.input.TouchInputHandler.StickyModifier
+import com.campusstream.android.media.ContainerCompatDetector
+import com.campusstream.android.media.ContainerCompatReport
+import com.campusstream.android.media.DecoderDiagnostics
+import com.campusstream.android.media.DecoderLadderTier
 import com.campusstream.android.media.HardwareVideoDecoder
 import com.campusstream.android.media.NativeAudioPlayer
 import com.campusstream.android.media.SurfaceDrawMetrics
+import com.campusstream.android.media.UnsupportedReason
+import com.campusstream.android.media.VideoCodecSelector
 import com.campusstream.android.net.CampusStreamClient
 import com.campusstream.android.net.HudStats
 import com.campusstream.android.net.RemoteDisplayInfo
@@ -44,11 +48,7 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 
-class RemoteSessionActivity :
-    AppCompatActivity(),
-    TextureView.SurfaceTextureListener,
-    SurfaceHolder.Callback,
-    CampusStreamClient.Listener {
+class RemoteSessionActivity : AppCompatActivity(), CampusStreamClient.Listener {
 
     companion object {
         const val EXTRA_HOST = "host"
@@ -67,12 +67,12 @@ class RemoteSessionActivity :
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var textureView: TextureView
-    private var textureDecoderSurface: Surface? = null
-    private var surfaceHolderReady: Boolean = false
-    private var hasMediaCodecFrameRendered: Boolean = false
+    private lateinit var surfaceBinder: SessionSurfaceBinder
 
     private var client: CampusStreamClient? = null
     private lateinit var videoDecoder: HardwareVideoDecoder
+    private lateinit var containerCompat: ContainerCompatReport
+    private lateinit var rendererFallback: RendererFallbackController
     private val surfaceDrawMetrics = SurfaceDrawMetrics()
     private lateinit var audioPlayer: NativeAudioPlayer
     private lateinit var store: DeviceStore
@@ -101,6 +101,8 @@ class RemoteSessionActivity :
     private var pendingPresetPushAfterConnect: Boolean = false
     private var initialProfileSyncedOnce: Boolean = false
     private var shownHzTipThisSession: Boolean = false
+    private var codecDowngradeAttempted: Boolean = false
+    @Volatile private var lastReportedDecoderStalls: Int = 0
 
     private var displays: List<RemoteDisplayInfo> = emptyList()
     private var presets: List<RemotePresetInfo> = emptyList()
@@ -153,21 +155,55 @@ class RemoteSessionActivity :
 
         surfaceView = findViewById(R.id.remote_surface)
         textureView = findViewById(R.id.remote_texture)
-        surfaceView.holder.addCallback(this)
-        textureView.isOpaque = true
-        textureView.surfaceTextureListener = this
 
         audioPlayer = NativeAudioPlayer()
+        containerCompat = ContainerCompatDetector.detect(VideoCodecSelector.enumerateSystemVideoDecoderNames())
+        val initialMime = if (currentSettings.codec == "hevc") "video/hevc" else "video/avc"
+        rendererFallback = RendererFallbackController(
+            initialSettings = currentSettings,
+            containerCompat = containerCompat,
+            persistedPreferredRenderer = settingsStore.getPreferredDecoderChoice(initialMime)?.rendererMode,
+        )
+        surfaceBinder = SessionSurfaceBinder(
+            surfaceView = surfaceView,
+            textureView = textureView,
+            fallbackController = rendererFallback,
+            onSurfaceChanged = { surf ->
+                if (::videoDecoder.isInitialized) {
+                    videoDecoder.setSurface(surf, isTextureSurface = surf != null && rendererFallback.isTextureActive)
+                }
+            },
+            onResetDrawMetrics = { surfaceDrawMetrics.reset() },
+            onTextureFrameUpdated = {
+                if (::videoDecoder.isInitialized) videoDecoder.notifySurfaceFrameDrawn()
+                if (!surfaceBinder.hasMediaCodecFrameRendered) surfaceDrawMetrics.onFrameDrawn(System.nanoTime())
+            },
+            onApplyViewportTransform = { if (::inputBridge.isInitialized) inputBridge.applyViewportTransform() },
+        )
         videoDecoder = HardwareVideoDecoder(
             onNeedIdr = { client?.requestIdr(force = false) },
             onVideoSizeChanged = { w, h -> runOnUiThread { inputBridge.setVideoSize(w, h) } },
-            onContinuityBreak = { client?.reportVideoDiscontinuity() },
+            onNetworkDiscontinuity = { client?.reportVideoDiscontinuity() },
             onFrameRendered = { renderTimeNs ->
-                hasMediaCodecFrameRendered = true
+                surfaceBinder.hasMediaCodecFrameRendered = true
                 surfaceDrawMetrics.onFrameDrawn(renderTimeNs)
                 overlayController.maybeClearBannerOnVideoFrame()
             },
+            onDecoderDiagnostics = { diag -> handleDecoderDiagnostics(diag) },
+            onRendererFallbackSuggested = { reason -> runOnUiThread { handleRendererFallbackSuggested(reason) } },
+            onCodecUnsupported = { reason -> runOnUiThread { handleCodecUnsupported(reason) } },
+            onDecoderSucceeded = { codecName, tier, mime ->
+                runOnUiThread {
+                    settingsStore.savePreferredDecoderChoice(mime, codecName, tier, rendererFallback.activeModeWireName)
+                }
+            },
+            onCodecBlacklisted = { codecName, tier, _ -> runOnUiThread { handleCodecBlacklisted(codecName, tier) } },
+            initialHarmonyCompatMode = currentSettings.harmonyCompatMode,
+            initialContainerCompat = containerCompat,
+            initialBlacklistedCodecs = settingsStore.getBlacklistedCodecs(),
+            initialPreferredDecoder = { mime -> settingsStore.getPreferredDecoderHint(mime) },
         )
+        surfaceBinder.attach()
 
         val rootView = findViewById<View>(R.id.session_root)
         overlayController = SessionOverlayController(
@@ -217,6 +253,7 @@ class RemoteSessionActivity :
             surfaceDrawSnapshotProvider = { surfaceDrawMetrics.consumeWindowSnapshot() },
             pacingEnabledProvider = { videoDecoder.pacingEnabled },
             currentCodecProvider = { videoDecoder.currentCodec },
+            decoderDiagnosticsProvider = { videoDecoder.getDiagnosticsSnapshot() },
             ipRecoveryProvider = { targetHostId, targetCert ->
                 LanMdnsDiscovery.discoverMatchingHost(this, targetHostId, targetCert, timeoutMs = 2500L)
             },
@@ -230,15 +267,11 @@ class RemoteSessionActivity :
             settingsStore.update { it.copy(imeSyncMode = nextMode) }.also { currentSettings = it }
         override fun isDrawerOpen(): Boolean = overlayController.drawerOpen
         override fun isModalShowing(): Boolean = overlayController.isModalShowing
-        override fun onSendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int) {
-            client?.sendMouseAbs(xNorm, yNorm, buttons, wheelY)
-        }
-        override fun onSendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int) {
-            client?.sendMouseRel(dx, dy, buttons, wheelY)
-        }
-        override fun onSendKey(scancode: Int, vk: Int, extended: Boolean, down: Boolean) {
-            client?.sendKey(scancode, vk, extended, down)
-        }
+        override fun onSendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int) { client?.sendMouseAbs(xNorm, yNorm, buttons, wheelY, 0) }
+        override fun onSendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int, wheelX: Int) { client?.sendMouseAbs(xNorm, yNorm, buttons, wheelY, wheelX) }
+        override fun onSendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int) { client?.sendMouseRel(dx, dy, buttons, wheelY, 0) }
+        override fun onSendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int, wheelX: Int) { client?.sendMouseRel(dx, dy, buttons, wheelY, wheelX) }
+        override fun onSendKey(scancode: Int, vk: Int, extended: Boolean, down: Boolean) { client?.sendKey(scancode, vk, extended, down) }
         override fun onSendTextUtf8(text: String) { client?.sendTextUtf8(text) }
         override fun onPerformHapticTap(view: View) = overlayController.performHapticTap(view)
         override fun onModifiersStateUpdated(states: Map<StickyModifier, ModifierState>) {
@@ -250,6 +283,13 @@ class RemoteSessionActivity :
         override fun onAddHotkeyRequested() = overlayController.showHotkeyEditor(null)
         override fun onCloseDrawerIfOpen() { if (overlayController.drawerOpen) overlayController.closeDrawer() }
         override fun onRestoreSystemBars() = SessionOverlayController.hideSystemBars(window)
+        override fun isTextureRendererActive(): Boolean = rendererFallback.isTextureActive
+        override fun onPhysicalPointerActiveChanged(active: Boolean) = overlayController.setPhysicalPointerActive(active)
+        override fun onToggleDrawerRequested() = overlayController.toggleDrawer()
+        override fun onPointerCaptureStateChanged(captured: Boolean) {
+            val msg = if (captured) "已锁定鼠标指针（Ctrl+Alt+Shift+P 退出）" else "已释放鼠标指针锁定"
+            Toast.makeText(this@RemoteSessionActivity, msg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private val overlayCallbacks = object : SessionOverlayController.Callbacks {
@@ -278,9 +318,18 @@ class RemoteSessionActivity :
             persistDevicePreference(preferUdp)
         }
         override fun onUserDisconnect() = userDisconnectAndFinish()
+        override fun isTextureRendererActive(): Boolean = rendererFallback.isTextureActive
+        override fun getDecoderDiagnostics(): DecoderDiagnostics = videoDecoder.getDiagnosticsSnapshot()
+        override fun getDiagnosticExtraContext(): Map<String, String> = mapOf(
+            "containerReport" to containerCompat.summary(),
+            "rendererReason" to rendererFallback.activeDecision.reason,
+        )
+        override fun onResetDecoderCache() = resetDecoderCacheAndReprobe()
+        override fun onDrawerStateChanged(open: Boolean) = inputBridge.onDrawerOrModalStateChanged()
     }
 
     private fun applyAndPushSettings(saved: StreamSettings) {
+        codecDowngradeAttempted = false
         val prevTransportUdp = activeTransportName == "udp"
         applyLocalSettings(saved)
         preferUdp = saved.preferUdp
@@ -331,41 +380,63 @@ class RemoteSessionActivity :
     }
 
     private fun applyLocalSettings(settings: StreamSettings, initial: Boolean = false) {
-        val prevRenderer = if (initial) "" else currentSettings.rendererMode
+        val prevActiveMode = if (initial) null else rendererFallback.activeMode
         currentSettings = settings.normalized()
         inputBridge.applySettings(currentSettings)
         videoDecoder.setPacingMode(currentSettings.resolvedPacingMode())
         videoDecoder.setTargetFps(currentSettings.fps)
+        videoDecoder.setHarmonyCompatMode(currentSettings.harmonyCompatMode)
         client?.autoReconnectEnabled = currentSettings.autoReconnect
         SessionOverlayController.requestHighRefreshRateWindow(this, currentSettings.fps)
         overlayController.applyHudMode(currentSettings.hudMode)
         overlayController.updateModeUi()
         overlayController.updateQuickHotkeyBarVisibility()
-        if (initial || prevRenderer != currentSettings.rendererMode) applyRendererMode(currentSettings.rendererMode)
+        val decision = rendererFallback.syncFromSettings(currentSettings)
+        if (initial || prevActiveMode != decision.mode) surfaceBinder.applyMode(decision.mode)
     }
 
-    private fun applyRendererMode(rendererMode: String) {
-        val wantSurface = rendererMode != "texture"
-        hasMediaCodecFrameRendered = false
-        surfaceDrawMetrics.reset()
-        if (wantSurface) {
-            textureView.visibility = View.GONE
-            surfaceView.visibility = View.VISIBLE
-            inputBridge.applyViewportTransform()
-            val surf = surfaceView.holder.surface
-            if (surfaceHolderReady && surf != null && surf.isValid) videoDecoder.setSurface(surf)
-        } else {
-            surfaceView.visibility = View.GONE
-            textureView.visibility = View.VISIBLE
-            inputBridge.applyViewportTransform()
-            if (textureView.isAvailable && textureView.surfaceTexture != null) {
-                if (textureDecoderSurface == null || textureDecoderSurface?.isValid != true) {
-                    textureDecoderSurface?.release()
-                    textureDecoderSurface = Surface(textureView.surfaceTexture)
-                }
-                videoDecoder.setSurface(textureDecoderSurface)
-            }
+    private fun handleDecoderDiagnostics(diag: DecoderDiagnostics) {
+        if (diag.stalls > lastReportedDecoderStalls) {
+            lastReportedDecoderStalls = diag.stalls
+            client?.reportDecoderStall(diag)
         }
+        runOnUiThread { overlayController.updateDecoderDiagnostics(diag) }
+    }
+
+    private fun handleRendererFallbackSuggested(reason: String) {
+        val promoted = rendererFallback.onFallbackSuggested(reason) ?: return
+        surfaceBinder.applyMode(promoted.mode)
+        Toast.makeText(this, "检测到画面渲染异常，已自动切换兼容渲染 (Texture)", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleCodecUnsupported(reason: UnsupportedReason) {
+        if (codecDowngradeAttempted) return
+        codecDowngradeAttempted = true
+        videoDecoder.clearSessionBlacklist()
+        val targetRes = if (currentSettings.resolution == "720p") "720p" else "1080p"
+        val downgraded = currentSettings.copy(codec = "h264", resolution = targetRes).normalized()
+        currentSettings = downgraded
+        pushPresetToHost(downgraded)
+        val label = if (reason == UnsupportedReason.HEVC) "H.265/HEVC" else "超高分辨率"
+        Toast.makeText(this, "当前设备不支持 $label 解码，已自动降级为 H.264 1080p", Toast.LENGTH_LONG).show()
+    }
+
+    private fun handleCodecBlacklisted(codecName: String, tier: DecoderLadderTier) {
+        settingsStore.clearPreferredDecoderIfMatches(codecName, tier)
+        if (!tier.isSoftware && tier == DecoderLadderTier.HW_INLINE) {
+            videoDecoder.setPersistedBlacklistedCodecs(settingsStore.addBlacklistedCodec(codecName))
+        }
+    }
+
+    private fun resetDecoderCacheAndReprobe() {
+        settingsStore.resetDecoderCache()
+        videoDecoder.setPersistedBlacklistedCodecs(emptySet())
+        videoDecoder.clearSessionBlacklist()
+        codecDowngradeAttempted = false
+        val decision = rendererFallback.resetForCacheClear(currentSettings)
+        surfaceBinder.applyMode(decision.mode)
+        client?.requestIdr(force = true)
+        Toast.makeText(this, "已重置解码器缓存并重新探测", Toast.LENGTH_SHORT).show()
     }
 
     private fun pushPresetToHost(settings: StreamSettings) {
@@ -399,57 +470,6 @@ class RemoteSessionActivity :
         inputBridge.onPause()
         client?.disconnect()
         finish()
-    }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surfaceHolderReady = true
-        if (currentSettings.rendererMode != "texture") {
-            hasMediaCodecFrameRendered = false
-            surfaceDrawMetrics.reset()
-            videoDecoder.setSurface(holder.surface)
-        }
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        surfaceHolderReady = false
-        if (currentSettings.rendererMode != "texture") {
-            surfaceDrawMetrics.reset()
-            videoDecoder.setSurface(null)
-        }
-    }
-
-    override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        textureDecoderSurface?.release()
-        val surf = Surface(surfaceTexture)
-        textureDecoderSurface = surf
-        if (currentSettings.rendererMode == "texture") {
-            hasMediaCodecFrameRendered = false
-            surfaceDrawMetrics.reset()
-            inputBridge.applyViewportTransform()
-            videoDecoder.setSurface(surf)
-        }
-    }
-
-    override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-        if (currentSettings.rendererMode == "texture") inputBridge.applyViewportTransform()
-    }
-
-    override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-        if (currentSettings.rendererMode == "texture") {
-            surfaceDrawMetrics.reset()
-            videoDecoder.setSurface(null)
-        }
-        textureDecoderSurface?.release()
-        textureDecoderSurface = null
-        return true
-    }
-
-    override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
-        if (!hasMediaCodecFrameRendered && currentSettings.rendererMode == "texture") {
-            surfaceDrawMetrics.onFrameDrawn(System.nanoTime())
-        }
     }
 
     override fun onPairingPendingHostApproval(message: String) = runOnUiThread {
@@ -618,6 +638,22 @@ class RemoteSessionActivity :
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::inputBridge.isInitialized && inputBridge.dispatchGenericMotionEvent(event)) return true
+        return super.onGenericMotionEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::inputBridge.isInitialized) inputBridge.onWindowFocusChanged(hasFocus)
+        if (hasFocus) SessionOverlayController.hideSystemBars(window)
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        if (::inputBridge.isInitialized) inputBridge.onPointerCaptureChanged(hasCapture)
+    }
+
     override fun onStart() { super.onStart(); SessionOverlayController.hideSystemBars(window) }
 
     override fun onResume() {
@@ -642,7 +678,6 @@ class RemoteSessionActivity :
         client?.disconnect()
         videoDecoder.release()
         audioPlayer.release()
-        textureDecoderSurface?.release()
-        textureDecoderSurface = null
+        if (::surfaceBinder.isInitialized) surfaceBinder.release()
     }
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tablet (sw600dp+, e.g. Huawei MatePad) layout dimensions -->
+    <dimen name="drawer_width">380dp</dimen>
+    <dimen name="disconnect_card_width">380dp</dimen>
+    <dimen name="hud_margin">16dp</dimen>
+    <dimen name="hud_text_size">12sp</dimen>
+    <dimen name="floating_ball_size">52dp</dimen>
+    <dimen name="mouse_bar_margin_bottom">20dp</dimen>
+    <dimen name="banner_max_width">520dp</dimen>
+</resources>

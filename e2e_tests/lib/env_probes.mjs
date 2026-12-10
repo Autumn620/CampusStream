@@ -37,6 +37,7 @@ const ALLOWED_TOP_LEVEL_ENTRIES = new Set([
   'THIRD_PARTY_NOTICES.md',
   'apps',
   'benchmarks',
+  'client-harmony',
   'client-mobile',
   'client-shared',
   'client-win',

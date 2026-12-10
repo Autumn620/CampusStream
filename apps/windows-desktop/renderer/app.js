@@ -354,12 +354,25 @@ function applyHostState(nextState) {
     qrPh.textContent = st.error ? `共享异常：${st.error}` : '开启共享后生成 v2 二维码';
   }
 
+  const eps = st.info?.endpoints || [];
   const epList = $('host-endpoints-list');
   if (epList) {
-    const eps = st.info?.endpoints || [];
     epList.innerHTML = eps.length
       ? eps.map((e) => `<li class="mono">${escapeHtml(e.ip)}:${e.httpsPort} (UDP ${e.udpPort})</li>`).join('')
       : '<li class="muted">共享服务未启动</li>';
+  }
+  const primaryEp = eps[0];
+  const harmonyUrl = running && primaryEp?.ip
+    ? `https://${primaryEp.ip}:${primaryEp.httpsPort || 48443}/harmony/`
+    : '';
+  const harmonyUrlEl = $('host-harmony-url');
+  if (harmonyUrlEl) {
+    harmonyUrlEl.textContent = harmonyUrl || 'https://<LAN-IP>:<port>/harmony/';
+  }
+  const copyHarmonyBtn = $('btn-copy-harmony-url');
+  if (copyHarmonyBtn) {
+    copyHarmonyBtn.disabled = !harmonyUrl;
+    copyHarmonyBtn.dataset.copyUrl = harmonyUrl;
   }
 
   renderDisplayBar(st);
@@ -692,6 +705,18 @@ function wireEvents() {
   });
   $('btn-copy-uri')?.addEventListener('click', () => {
     if (state.hostState?.info?.uri) api.copyText(state.hostState.info.uri);
+  });
+  let harmonyCopyTimer = null;
+  $('btn-copy-harmony-url')?.addEventListener('click', async () => {
+    const btn = $('btn-copy-harmony-url');
+    const url = btn?.dataset?.copyUrl;
+    if (!url) return;
+    await api.copyText(url);
+    btn.textContent = '已复制';
+    if (harmonyCopyTimer) clearTimeout(harmonyCopyTimer);
+    harmonyCopyTimer = setTimeout(() => {
+      if ($('btn-copy-harmony-url')) $('btn-copy-harmony-url').textContent = '复制地址';
+    }, 1200);
   });
 
   document.querySelectorAll('#quick-preset-cards [data-preset]').forEach((btn) => {

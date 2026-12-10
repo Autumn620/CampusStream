@@ -42,6 +42,7 @@ export const tests = [
         'client-shared',
         'client-win',
         'client-mobile',
+        'client-harmony',
         'super-screen',
       ];
       const violations = [];

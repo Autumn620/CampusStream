@@ -1,9 +1,13 @@
 package com.campusstream.android.storage
 
 import android.content.Context
+import android.os.Build
 import com.campusstream.android.input.TouchInputHandler
+import com.campusstream.android.media.DecoderLadderTier
 import com.campusstream.android.media.PacingMode
+import com.campusstream.android.media.PreferredDecoderHint
 import com.campusstream.android.net.RemoteDisplayInfo
+import org.json.JSONArray
 import org.json.JSONObject
 
 enum class StreamQualityPreset(
@@ -20,6 +24,172 @@ enum class StreamQualityPreset(
     CUSTOM("custom", "自定义", "高级参数已自定义", "1080p", 60, 12);
 }
 
+data class PersistedDecoderChoice(
+    val codecName: String,
+    val tier: String,
+    val rendererMode: String,
+    val updatedAtMs: Long = 0L,
+) {
+    fun toPreferredHint(): PreferredDecoderHint? {
+        val parsedTier = DecoderLadderTier.fromWireName(tier) ?: return null
+        val cleanName = codecName.trim()
+        if (cleanName.isEmpty()) return null
+        return PreferredDecoderHint(codecName = cleanName, tier = parsedTier)
+    }
+}
+
+/**
+ * Pure JSON codec for persisted positive decoder choices keyed by (Build.FINGERPRINT, mime)
+ * and persisted bad-codec blacklist entries.
+ */
+object DecoderCompatCache {
+    private const val MAX_BLACKLIST_ENTRIES = 32
+    private const val MAX_POSITIVE_ENTRIES = 16
+
+    fun cacheKey(fingerprint: String, mime: String): String {
+        val fp = fingerprint.trim().ifEmpty { "unknown" }
+        val normalizedMime = mime.trim().lowercase().ifEmpty { "video/avc" }
+        return "$fp|$normalizedMime"
+    }
+
+    fun parsePositiveCache(raw: String?): Map<String, PersistedDecoderChoice> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val root = JSONObject(raw)
+            val out = LinkedHashMap<String, PersistedDecoderChoice>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                val codecName = obj.optString("codecName", "").trim()
+                val tier = obj.optString("tier", "").trim().uppercase()
+                val rendererMode = if (obj.optString("rendererMode", "").trim().lowercase() == "texture") {
+                    "texture"
+                } else {
+                    "surface"
+                }
+                val updatedAtMs = obj.optLong("updatedAtMs", 0L).coerceAtLeast(0L)
+                if (codecName.isNotEmpty() && DecoderLadderTier.fromWireName(tier) != null) {
+                    out[key] = PersistedDecoderChoice(
+                        codecName = codecName,
+                        tier = tier,
+                        rendererMode = rendererMode,
+                        updatedAtMs = updatedAtMs,
+                    )
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun serializePositiveCache(map: Map<String, PersistedDecoderChoice>): String {
+        val root = JSONObject()
+        val entries = map.entries
+            .filter { it.key.isNotBlank() && it.value.codecName.isNotBlank() }
+            .sortedByDescending { it.value.updatedAtMs }
+            .take(MAX_POSITIVE_ENTRIES)
+        for ((key, choice) in entries) {
+            val renderer = if (choice.rendererMode.trim().lowercase() == "texture") "texture" else "surface"
+            root.put(
+                key,
+                JSONObject()
+                    .put("codecName", choice.codecName.trim())
+                    .put("tier", choice.tier.trim().uppercase())
+                    .put("rendererMode", renderer)
+                    .put("updatedAtMs", choice.updatedAtMs),
+            )
+        }
+        return root.toString()
+    }
+
+    fun parseBlacklist(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return try {
+            val arr = JSONArray(raw)
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val name = arr.optString(i, "").trim()
+                if (name.isNotEmpty()) out.add(name)
+                if (out.size >= MAX_BLACKLIST_ENTRIES) break
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun serializeBlacklist(codecs: Collection<String>): String {
+        val arr = JSONArray()
+        val seen = LinkedHashSet<String>()
+        for (raw in codecs) {
+            val clean = raw.trim()
+            if (clean.isNotEmpty() && seen.add(clean)) {
+                arr.put(clean)
+                if (seen.size >= MAX_BLACKLIST_ENTRIES) break
+            }
+        }
+        return arr.toString()
+    }
+
+    /**
+     * Parses fingerprint-keyed persisted blacklist (`{ "<Build.FINGERPRINT>": ["codec1", ...] }`).
+     * Legacy un-keyed JSONArray payloads are intentionally ignored so stale entries never survive
+     * an OS / container upgrade.
+     */
+    fun parseBlacklistByFingerprint(raw: String?): Map<String, Set<String>> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return emptyMap()
+        return try {
+            val root = JSONObject(trimmed)
+            val out = LinkedHashMap<String, Set<String>>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val fp = keys.next().trim()
+                if (fp.isEmpty()) continue
+                val arr = root.optJSONArray(fp) ?: continue
+                val set = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val name = arr.optString(i, "").trim()
+                    if (name.isNotEmpty()) set.add(name)
+                    if (set.size >= MAX_BLACKLIST_ENTRIES) break
+                }
+                if (set.isNotEmpty()) out[fp] = set
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun parseBlacklistForFingerprint(raw: String?, fingerprint: String): Set<String> {
+        val fp = fingerprint.trim().ifEmpty { "unknown" }
+        return parseBlacklistByFingerprint(raw)[fp].orEmpty()
+    }
+
+    fun serializeBlacklistByFingerprint(map: Map<String, Collection<String>>): String {
+        val root = JSONObject()
+        val entries = map.entries.filter { it.key.isNotBlank() }.take(MAX_POSITIVE_ENTRIES)
+        for ((fp, codecs) in entries) {
+            val arr = JSONArray()
+            val seen = LinkedHashSet<String>()
+            for (raw in codecs) {
+                val clean = raw.trim()
+                if (clean.isNotEmpty() && seen.add(clean)) {
+                    arr.put(clean)
+                    if (seen.size >= MAX_BLACKLIST_ENTRIES) break
+                }
+            }
+            if (arr.length() > 0) {
+                root.put(fp.trim(), arr)
+            }
+        }
+        return root.toString()
+    }
+}
+
 data class StreamSettings(
     val resolution: String = "1080p",
     val fps: Int = 60,
@@ -31,6 +201,8 @@ data class StreamSettings(
     val gopSeconds: Int = 3,
     val pacingMode: String = "SMOOTH",
     val rendererMode: String = "surface",
+    val rendererUserPinned: Boolean = false,
+    val harmonyCompatMode: Boolean = false,
     val hudMode: String = "mini",
     val touchMode: String = "VIRTUAL_MOUSE",
     val mouseSensitivity: Float = 1.0f,
@@ -60,6 +232,8 @@ data class StreamSettings(
         gopSeconds = if (gopSeconds in ALLOWED_GOP_SECONDS) gopSeconds else 3,
         pacingMode = PacingMode.fromString(pacingMode).name,
         rendererMode = if (rendererMode.trim().lowercase() == "texture") "texture" else "surface",
+        rendererUserPinned = rendererUserPinned,
+        harmonyCompatMode = harmonyCompatMode,
         hudMode = when (hudMode.trim().lowercase()) {
             "detailed", "hidden", "mini" -> hudMode.trim().lowercase()
             else -> "mini"
@@ -143,6 +317,8 @@ data class StreamSettings(
         .put("gopSeconds", gopSeconds)
         .put("pacingMode", pacingMode)
         .put("rendererMode", rendererMode)
+        .put("rendererUserPinned", rendererUserPinned)
+        .put("harmonyCompatMode", harmonyCompatMode)
         .put("hudMode", hudMode)
         .put("touchMode", touchMode)
         .put("mouseSensitivity", mouseSensitivity.toDouble())
@@ -185,6 +361,8 @@ data class StreamSettings(
             gopSeconds = obj.optInt("gopSeconds", 3),
             pacingMode = obj.optString("pacingMode", "SMOOTH"),
             rendererMode = obj.optString("rendererMode", "surface"),
+            rendererUserPinned = obj.optBoolean("rendererUserPinned", false),
+            harmonyCompatMode = obj.optBoolean("harmonyCompatMode", false),
             hudMode = obj.optString("hudMode", "mini"),
             touchMode = obj.optString("touchMode", "VIRTUAL_MOUSE"),
             mouseSensitivity = obj.optDouble("mouseSensitivity", 1.0).toFloat(),
@@ -221,8 +399,118 @@ class StreamSettingsStore(context: Context) {
         return save(transform(load()))
     }
 
+    @Synchronized
+    fun getPreferredDecoderChoice(
+        mime: String,
+        fingerprint: String = currentBuildFingerprint(),
+    ): PersistedDecoderChoice? {
+        val map = DecoderCompatCache.parsePositiveCache(prefs.getString(KEY_POSITIVE_DECODER_CACHE, null))
+        return map[DecoderCompatCache.cacheKey(fingerprint, mime)]
+    }
+
+    @Synchronized
+    fun getPreferredDecoderHint(
+        mime: String,
+        fingerprint: String = currentBuildFingerprint(),
+    ): PreferredDecoderHint? {
+        val choice = getPreferredDecoderChoice(mime, fingerprint) ?: return null
+        if (choice.codecName in getBlacklistedCodecs(fingerprint)) return null
+        return choice.toPreferredHint()
+    }
+
+    @Synchronized
+    fun savePreferredDecoderChoice(
+        mime: String,
+        codecName: String,
+        tier: DecoderLadderTier,
+        rendererMode: String,
+        fingerprint: String = currentBuildFingerprint(),
+    ) {
+        val cleanCodec = codecName.trim()
+        if (cleanCodec.isEmpty() || tier == DecoderLadderTier.NONE) return
+        val map = DecoderCompatCache.parsePositiveCache(
+            prefs.getString(KEY_POSITIVE_DECODER_CACHE, null),
+        ).toMutableMap()
+        val key = DecoderCompatCache.cacheKey(fingerprint, mime)
+        map[key] = PersistedDecoderChoice(
+            codecName = cleanCodec,
+            tier = tier.wireName,
+            rendererMode = if (rendererMode.trim().lowercase() == "texture") "texture" else "surface",
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        prefs.edit()
+            .putString(KEY_POSITIVE_DECODER_CACHE, DecoderCompatCache.serializePositiveCache(map))
+            .apply()
+    }
+
+    @Synchronized
+    fun clearPreferredDecoderIfMatches(codecName: String, tier: DecoderLadderTier) {
+        val cleanCodec = codecName.trim()
+        if (cleanCodec.isEmpty()) return
+        val existing = DecoderCompatCache.parsePositiveCache(
+            prefs.getString(KEY_POSITIVE_DECODER_CACHE, null),
+        )
+        val filtered = existing.filterValues {
+            !(it.codecName == cleanCodec && it.tier.equals(tier.wireName, ignoreCase = true))
+        }
+        if (filtered.size != existing.size) {
+            prefs.edit()
+                .putString(KEY_POSITIVE_DECODER_CACHE, DecoderCompatCache.serializePositiveCache(filtered))
+                .apply()
+        }
+    }
+
+    @Synchronized
+    fun getBlacklistedCodecs(fingerprint: String = currentBuildFingerprint()): Set<String> {
+        return DecoderCompatCache.parseBlacklistForFingerprint(
+            prefs.getString(KEY_BLACKLISTED_CODECS, null),
+            fingerprint,
+        )
+    }
+
+    @Synchronized
+    fun addBlacklistedCodec(
+        codecName: String,
+        fingerprint: String = currentBuildFingerprint(),
+    ): Set<String> {
+        val clean = codecName.trim()
+        if (clean.isEmpty()) return getBlacklistedCodecs(fingerprint)
+        val fp = fingerprint.trim().ifEmpty { "unknown" }
+        val byFp = DecoderCompatCache.parseBlacklistByFingerprint(
+            prefs.getString(KEY_BLACKLISTED_CODECS, null),
+        ).mapValues { LinkedHashSet(it.value) }.toMutableMap()
+        val nextForFp = byFp.getOrPut(fp) { LinkedHashSet() }
+        nextForFp.add(clean)
+        val filteredPositive = DecoderCompatCache.parsePositiveCache(
+            prefs.getString(KEY_POSITIVE_DECODER_CACHE, null),
+        ).filterValues { it.codecName != clean }
+        prefs.edit()
+            .putString(KEY_BLACKLISTED_CODECS, DecoderCompatCache.serializeBlacklistByFingerprint(byFp))
+            .putString(KEY_POSITIVE_DECODER_CACHE, DecoderCompatCache.serializePositiveCache(filteredPositive))
+            .apply()
+        return nextForFp.toSet()
+    }
+
+    @Synchronized
+    fun resetDecoderCache() {
+        prefs.edit()
+            .remove(KEY_POSITIVE_DECODER_CACHE)
+            .remove(KEY_BLACKLISTED_CODECS)
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "campus_stream_settings"
         private const val KEY_SETTINGS_JSON = "stream_settings_v1"
+        private const val KEY_POSITIVE_DECODER_CACHE = "decoder_positive_cache_v1"
+        private const val KEY_BLACKLISTED_CODECS = "decoder_blacklist_v1"
+
+        private fun currentBuildFingerprint(): String {
+            return try {
+                Build.FINGERPRINT?.trim().orEmpty().ifEmpty { "unknown" }
+            } catch (_: Throwable) {
+                "unknown"
+            }
+        }
     }
 }

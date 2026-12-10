@@ -9,6 +9,8 @@ enum class KeyCategory(val displayName: String) {
     NUMBER_SYMBOL("数字/符号"),
     FUNCTION("F1-F12"),
     NAV_EDIT("方向/编辑"),
+    NUMPAD("小键盘"),
+    MEDIA("媒体/扩展"),
 }
 
 data class KeySpec(
@@ -166,6 +168,55 @@ object Win32KeyCatalog {
     val F11 = KeySpec("F11", 0x57, 0x7A, false, "F11", KeyCategory.FUNCTION)
     val F12 = KeySpec("F12", 0x58, 0x7B, false, "F12", KeyCategory.FUNCTION)
 
+    // Extended Function Keys F13-F24 (PS/2 Set-1 scancodes verified against Windows MapVirtualKeyW)
+    val F13 = KeySpec("F13", 0x64, 0x7C, false, "F13", KeyCategory.MEDIA)
+    val F14 = KeySpec("F14", 0x65, 0x7D, false, "F14", KeyCategory.MEDIA)
+    val F15 = KeySpec("F15", 0x66, 0x7E, false, "F15", KeyCategory.MEDIA)
+    val F16 = KeySpec("F16", 0x67, 0x7F, false, "F16", KeyCategory.MEDIA)
+    val F17 = KeySpec("F17", 0x68, 0x80, false, "F17", KeyCategory.MEDIA)
+    val F18 = KeySpec("F18", 0x69, 0x81, false, "F18", KeyCategory.MEDIA)
+    val F19 = KeySpec("F19", 0x6A, 0x82, false, "F19", KeyCategory.MEDIA)
+    val F20 = KeySpec("F20", 0x6B, 0x83, false, "F20", KeyCategory.MEDIA)
+    val F21 = KeySpec("F21", 0x6C, 0x84, false, "F21", KeyCategory.MEDIA)
+    val F22 = KeySpec("F22", 0x6D, 0x85, false, "F22", KeyCategory.MEDIA)
+    val F23 = KeySpec("F23", 0x6E, 0x86, false, "F23", KeyCategory.MEDIA)
+    val F24 = KeySpec("F24", 0x76, 0x87, false, "F24", KeyCategory.MEDIA)
+
+    // Lock & Numpad Keys
+    val NUM_LOCK = KeySpec("NUM_LOCK", 0x45, 0x90, true, "NumLock", KeyCategory.NUMPAD)
+    val SCROLL_LOCK = KeySpec("SCROLL_LOCK", 0x46, 0x91, false, "ScrLk", KeyCategory.MEDIA)
+    val NUMPAD_0 = KeySpec("NUMPAD_0", 0x52, 0x60, false, "Num0", KeyCategory.NUMPAD)
+    val NUMPAD_1 = KeySpec("NUMPAD_1", 0x4F, 0x61, false, "Num1", KeyCategory.NUMPAD)
+    val NUMPAD_2 = KeySpec("NUMPAD_2", 0x50, 0x62, false, "Num2", KeyCategory.NUMPAD)
+    val NUMPAD_3 = KeySpec("NUMPAD_3", 0x51, 0x63, false, "Num3", KeyCategory.NUMPAD)
+    val NUMPAD_4 = KeySpec("NUMPAD_4", 0x4B, 0x64, false, "Num4", KeyCategory.NUMPAD)
+    val NUMPAD_5 = KeySpec("NUMPAD_5", 0x4C, 0x65, false, "Num5", KeyCategory.NUMPAD)
+    val NUMPAD_6 = KeySpec("NUMPAD_6", 0x4D, 0x66, false, "Num6", KeyCategory.NUMPAD)
+    val NUMPAD_7 = KeySpec("NUMPAD_7", 0x47, 0x67, false, "Num7", KeyCategory.NUMPAD)
+    val NUMPAD_8 = KeySpec("NUMPAD_8", 0x48, 0x68, false, "Num8", KeyCategory.NUMPAD)
+    val NUMPAD_9 = KeySpec("NUMPAD_9", 0x49, 0x69, false, "Num9", KeyCategory.NUMPAD)
+    val NUMPAD_DIVIDE = KeySpec("NUMPAD_DIVIDE", 0x35, 0x6F, true, "Num/", KeyCategory.NUMPAD)
+    val NUMPAD_MULTIPLY = KeySpec("NUMPAD_MULTIPLY", 0x37, 0x6A, false, "Num*", KeyCategory.NUMPAD)
+    val NUMPAD_SUBTRACT = KeySpec("NUMPAD_SUBTRACT", 0x4A, 0x6D, false, "Num-", KeyCategory.NUMPAD)
+    val NUMPAD_ADD = KeySpec("NUMPAD_ADD", 0x4E, 0x6B, false, "Num+", KeyCategory.NUMPAD)
+    val NUMPAD_DOT = KeySpec("NUMPAD_DOT", 0x53, 0x6E, false, "Num.", KeyCategory.NUMPAD)
+    val NUMPAD_ENTER = KeySpec("NUMPAD_ENTER", 0x1C, 0x0D, true, "NumEnter", KeyCategory.NUMPAD)
+    val NUMPAD_EQUALS = KeySpec("NUMPAD_EQUALS", 0x59, 0x92, false, "Num=", KeyCategory.NUMPAD)
+
+    // Media, Browser & ISO Keys
+    val MEDIA_PLAY_PAUSE = KeySpec("MEDIA_PLAY_PAUSE", 0x22, 0xB3, true, "Play/Pause", KeyCategory.MEDIA)
+    val MEDIA_STOP = KeySpec("MEDIA_STOP", 0x24, 0xB2, true, "Stop", KeyCategory.MEDIA)
+    val MEDIA_NEXT = KeySpec("MEDIA_NEXT", 0x19, 0xB0, true, "Next", KeyCategory.MEDIA)
+    val MEDIA_PREVIOUS = KeySpec("MEDIA_PREVIOUS", 0x10, 0xB1, true, "Prev", KeyCategory.MEDIA)
+    val VOLUME_MUTE = KeySpec("VOLUME_MUTE", 0x20, 0xAD, true, "Mute", KeyCategory.MEDIA)
+    val VOLUME_DOWN = KeySpec("VOLUME_DOWN", 0x2E, 0xAE, true, "Vol-", KeyCategory.MEDIA)
+    val VOLUME_UP = KeySpec("VOLUME_UP", 0x30, 0xAF, true, "Vol+", KeyCategory.MEDIA)
+    val BROWSER_BACK = KeySpec("BROWSER_BACK", 0x6A, 0xA6, true, "Back", KeyCategory.MEDIA)
+    val BROWSER_FORWARD = KeySpec("BROWSER_FORWARD", 0x69, 0xA7, true, "Forward", KeyCategory.MEDIA)
+    val BROWSER_REFRESH = KeySpec("BROWSER_REFRESH", 0x67, 0xA8, true, "Refresh", KeyCategory.MEDIA)
+    val BROWSER_HOME = KeySpec("BROWSER_HOME", 0x32, 0xAC, true, "Home", KeyCategory.MEDIA)
+    val OEM_102 = KeySpec("OEM_102", 0x56, 0xE2, false, "\\|", KeyCategory.MEDIA)
+
     val MODIFIERS: List<KeySpec> = listOf(CTRL, ALT, SHIFT, WIN)
 
     val ALL_PRIMARY_KEYS: List<KeySpec> = listOf(
@@ -185,7 +236,23 @@ object Win32KeyCatalog {
         F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
     )
 
-    val ALL_KEYS: List<KeySpec> = MODIFIERS + listOf(CTRL_R, ALT_R, SHIFT_R, WIN_R) + ALL_PRIMARY_KEYS
+    val EXTENDED_KEYS: List<KeySpec> = listOf(
+        // Locks & Numpad
+        NUM_LOCK, SCROLL_LOCK,
+        NUMPAD_0, NUMPAD_1, NUMPAD_2, NUMPAD_3, NUMPAD_4,
+        NUMPAD_5, NUMPAD_6, NUMPAD_7, NUMPAD_8, NUMPAD_9,
+        NUMPAD_DIVIDE, NUMPAD_MULTIPLY, NUMPAD_SUBTRACT, NUMPAD_ADD,
+        NUMPAD_DOT, NUMPAD_ENTER, NUMPAD_EQUALS,
+        // F13-F24
+        F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24,
+        // Media & Browser & ISO
+        MEDIA_PLAY_PAUSE, MEDIA_STOP, MEDIA_NEXT, MEDIA_PREVIOUS,
+        VOLUME_MUTE, VOLUME_DOWN, VOLUME_UP,
+        BROWSER_BACK, BROWSER_FORWARD, BROWSER_REFRESH, BROWSER_HOME,
+        OEM_102,
+    )
+
+    val ALL_KEYS: List<KeySpec> = MODIFIERS + listOf(CTRL_R, ALT_R, SHIFT_R, WIN_R) + ALL_PRIMARY_KEYS + EXTENDED_KEYS
 
     private val byId: Map<String, KeySpec> = ALL_KEYS.associateBy { it.id.uppercase() }
 
@@ -245,8 +312,11 @@ object Win32KeyCatalog {
 
     fun findById(id: String): KeySpec? = byId[id.trim().uppercase()]
 
-    fun keysInCategory(category: KeyCategory): List<KeySpec> =
-        if (category == KeyCategory.MODIFIER) MODIFIERS else ALL_PRIMARY_KEYS.filter { it.category == category }
+    fun keysInCategory(category: KeyCategory): List<KeySpec> = when (category) {
+        KeyCategory.MODIFIER -> MODIFIERS
+        KeyCategory.NUMPAD, KeyCategory.MEDIA -> EXTENDED_KEYS.filter { it.category == category }
+        else -> ALL_PRIMARY_KEYS.filter { it.category == category }
+    }
 
     fun targetCategories(): List<KeyCategory> = listOf(
         KeyCategory.COMMON,

@@ -28,6 +28,7 @@ const REQUIRED_REPO_DIRS = [
   'host-agent',
   'client-win',
   'client-mobile',
+  'client-harmony',
   'apps/windows-desktop',
   'apps/android-client',
 ];

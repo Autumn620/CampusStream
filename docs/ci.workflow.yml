@@ -51,8 +51,14 @@ jobs:
             unit_tests/transport/clock_sync.test.js \
             unit_tests/transport/protocol.test.js \
             unit_tests/transport/ws_backpressure.test.js \
+            unit_tests/transport/harmony_routes.test.js \
             unit_tests/clients/annexb.test.js \
             unit_tests/clients/protocol_browser.test.js \
+            unit_tests/clients/stream_client_auth_extras.test.js \
+            unit_tests/clients/harmony_fmp4_muxer.test.js \
+            unit_tests/clients/harmony_video_tiers.test.js \
+            unit_tests/clients/harmony_input.test.js \
+            unit_tests/clients/harmony_static_assets.test.js \
             unit_tests/clients/regression_fixes.test.js \
             unit_tests/clients/touch_ime.test.js \
             unit_tests/super_screen/docs_and_local_network.test.js
@@ -79,6 +85,11 @@ jobs:
             unit_tests/transport/*.test.js `
             unit_tests/clients/annexb.test.js `
             unit_tests/clients/protocol_browser.test.js `
+            unit_tests/clients/stream_client_auth_extras.test.js `
+            unit_tests/clients/harmony_fmp4_muxer.test.js `
+            unit_tests/clients/harmony_video_tiers.test.js `
+            unit_tests/clients/harmony_input.test.js `
+            unit_tests/clients/harmony_static_assets.test.js `
             unit_tests/clients/regression_fixes.test.js `
             unit_tests/clients/touch_ime.test.js `
             unit_tests/super_screen/*.test.js

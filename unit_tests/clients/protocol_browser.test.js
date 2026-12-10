@@ -9,9 +9,14 @@ import {
   CR_MSG_AUDIO,
   CR_MSG_VIDEO,
   decodeCrPacket,
+  isPairingBundleExpired,
   parsePairingInputBrowser,
   utf8ByteLength,
 } from '../../client-shared/protocol_browser.js';
+import {
+  createPairingBundleV2,
+  serializeBundleUri,
+} from '../../network/bundle.js';
 import {
   encodeCrAudioPacket,
   encodeCrVideoPacket,
@@ -188,6 +193,80 @@ describe('client-shared/protocol_browser', () => {
     assert.throws(
       () => parsePairingInputBrowser('campusrdp://evil.com/v1'),
       /invalid|malformed/i
+    );
+  });
+
+  it('parses and validates campusrdp://v2/... URIs and v2 JSON bundles while preserving v1', () => {
+    const exp = Date.now() + 300_000;
+    const bundleV2 = createPairingBundleV2({
+      hostId: 'host-harmony-2',
+      hostName: 'MatePad-Host',
+      nics: [
+        {
+          ifIndex: 8,
+          ipv4: '10.21.35.181',
+          linkSpeedMbps: 1000,
+          isWireless: false,
+          mac: 'aa-bb-cc-dd-ee-ff',
+        },
+      ],
+      httpsPort: 48443,
+      udpPort: 48444,
+      pairCode: '842913',
+      expiresAt: exp,
+      certSha256: 'b'.repeat(64),
+    });
+
+    const uriV2 = serializeBundleUri(bundleV2);
+    assert.ok(uriV2.startsWith('campusrdp://v2/'));
+
+    const parsedDirect = parsePairingInputBrowser(uriV2);
+    assert.equal(parsedDirect.kind, 'bundle');
+    assert.deepEqual(parsedDirect.bundle, bundleV2);
+    assert.equal(parsedDirect.bundle.v, 2);
+    assert.equal(parsedDirect.bundle.pairCode, '842913');
+    assert.equal(parsedDirect.bundle.expiresAt, exp);
+    assert.equal(parsedDirect.bundle.mac, 'AA:BB:CC:DD:EE:FF');
+    assert.equal(parsedDirect.bundle.httpsPort, 48443);
+    assert.equal(parsedDirect.bundle.udpPort, 48444);
+
+    const connectUriV2 = `campusrdp://v2/connect?d=${uriV2.slice('campusrdp://v2/'.length)}`;
+    const parsedConnect = parsePairingInputBrowser(connectUriV2);
+    assert.deepEqual(parsedConnect.bundle, bundleV2);
+
+    const parsedJson = parsePairingInputBrowser(JSON.stringify(bundleV2));
+    assert.deepEqual(parsedJson.bundle, bundleV2);
+
+    assert.equal(isPairingBundleExpired(bundleV2, exp - 1), false);
+    assert.equal(isPairingBundleExpired(bundleV2, exp), true);
+    assert.throws(
+      () => parsePairingInputBrowser(uriV2, { rejectExpired: true, nowMs: exp }),
+      (err) => err.code === 'ERR_BUNDLE_EXPIRED'
+    );
+
+    // Rejects version mismatch (v1 URI wrapping v2 payload and vice versa)
+    const b64V2 = uriV2.slice('campusrdp://v2/'.length);
+    assert.throws(() => parsePairingInputBrowser(`campusrdp://v1/${b64V2}`), /mismatch/i);
+    const v1B64 = Buffer.from(
+      JSON.stringify({ v: 1, hostId: 'h1', hostName: 'H1', endpoints: [{ ip: '10.21.35.181', httpsPort: 48443 }], pin: '123456' }),
+      'utf8'
+    ).toString('base64url');
+    assert.throws(() => parsePairingInputBrowser(`campusrdp://v2/${v1B64}`), /mismatch/i);
+
+    // Validates v2 required pairCode, optional mac/expiresAt, and corrupt v2 URIs
+    assert.throws(() => parsePairingInputBrowser('campusrdp://v2/!!!invalid'), /invalid|malformed/i);
+    assert.throws(() => parsePairingInputBrowser('campusrdp://v2/connect?x=1'), /invalid|malformed/i);
+    assert.throws(
+      () => parsePairingInputBrowser({ v: 2, endpoints: [{ ip: '10.21.35.181', httpsPort: 48443 }] }),
+      /pairCode/i
+    );
+    assert.throws(
+      () => parsePairingInputBrowser({ v: 2, endpoints: [{ ip: '10.21.35.181', httpsPort: 48443 }], pairCode: '123456', mac: 'bad-mac' }),
+      /mac/i
+    );
+    assert.throws(
+      () => parsePairingInputBrowser({ v: 2, endpoints: [{ ip: '10.21.35.181', httpsPort: 48443 }], pairCode: '123456', expiresAt: -1 }),
+      /expiresAt/i
     );
   });
 });

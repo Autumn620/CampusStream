@@ -1,13 +1,16 @@
 package com.campusstream.android.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -31,6 +34,7 @@ import com.campusstream.android.input.SessionInputBridge
 import com.campusstream.android.input.TouchInputHandler
 import com.campusstream.android.input.TouchInputHandler.ModifierState
 import com.campusstream.android.input.TouchInputHandler.StickyModifier
+import com.campusstream.android.media.DecoderDiagnostics
 import com.campusstream.android.net.HudStats
 import com.campusstream.android.net.RemoteDisplayInfo
 import com.campusstream.android.protocol.LocalizedDisconnectInfo
@@ -74,6 +78,11 @@ class SessionOverlayController(
         fun onNewPinEntered(newPin: String)
         fun onClearPinnedCert()
         fun onUserDisconnect()
+        fun isTextureRendererActive(): Boolean = getSettings().rendererMode == "texture"
+        fun getDecoderDiagnostics(): DecoderDiagnostics? = null
+        fun getDiagnosticExtraContext(): Map<String, String> = emptyMap()
+        fun onResetDecoderCache() {}
+        fun onDrawerStateChanged(open: Boolean) {}
     }
 
     private lateinit var inputBridge: SessionInputBridge
@@ -131,6 +140,8 @@ class SessionOverlayController(
     private val hudContainer: LinearLayout = rootView.findViewById(R.id.hud_container)
     private val txtHudMini: TextView = rootView.findViewById(R.id.txt_hud_mini)
     private val txtHudDetailed: TextView = rootView.findViewById(R.id.txt_hud_detailed)
+    private val txtHudDecoderDiag: TextView = rootView.findViewById(R.id.txt_hud_decoder_diag)
+    private val btnHudCopyDiag: TextView = rootView.findViewById(R.id.btn_hud_copy_diag)
 
     private val hostStatusBanner: LinearLayout = rootView.findViewById(R.id.host_status_banner)
     private val txtHostStatusBanner: TextView = rootView.findViewById(R.id.txt_host_status_banner)
@@ -196,12 +207,16 @@ class SessionOverlayController(
     private val btnHotkeyReset: TextView = rootView.findViewById(R.id.btn_hotkey_reset)
     private val hotkeyDynamicContainer: LinearLayout = rootView.findViewById(R.id.hotkey_dynamic_container)
     private val settingsBinder: StreamSettingsBinder = StreamSettingsBinder(rootView.findViewById(R.id.drawer_settings_include))
+    private val btnResetDecoderCache: TextView? = rootView.findViewById(R.id.btn_reset_decoder_cache)
 
     private val uiHandler = Handler(Looper.getMainLooper())
     var drawerOpen: Boolean = false
         private set
     private var activeTabIndex: Int = 0
     private var suppressDrawerSwitchEvents: Boolean = false
+    private var physicalPointerActive: Boolean = false
+    @Volatile private var latestHudStats: HudStats? = null
+    @Volatile private var latestDecoderDiagnostics: DecoderDiagnostics? = null
     @Volatile private var activeStatusBannerType: String = ""
     @Volatile private var secureDesktopShownAtMs: Long = 0L
 
@@ -231,6 +246,7 @@ class SessionOverlayController(
 
     fun init(initialHostName: String) {
         txtDrawerHost.text = initialHostName
+        applyResponsiveDimens()
         wireHudPill()
         wireStatusAndDisconnectUi()
         wireFloatingMouseBar()
@@ -243,6 +259,71 @@ class SessionOverlayController(
             positionFloatingBallDefault()
             scheduleFloatingBallFade()
         }
+    }
+
+    private fun safeDimenPx(resId: Int, fallbackDp: Float): Int {
+        return try {
+            activity.resources.getDimensionPixelSize(resId)
+        } catch (_: Resources.NotFoundException) {
+            (fallbackDp * activity.resources.displayMetrics.density).toInt()
+        }
+    }
+
+    private fun resolvedDrawerWidthPx(): Int {
+        val screenW = activity.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val raw = if (activity.resources.configuration.smallestScreenWidthDp >= 600) {
+            safeDimenPx(R.dimen.drawer_width, 380f)
+        } else {
+            (320f * activity.resources.displayMetrics.density).toInt()
+        }
+        return raw.coerceAtMost((screenW * 0.90f).toInt().coerceAtLeast(240))
+    }
+
+    private fun applyResponsiveDimens() {
+        val isTablet = activity.resources.configuration.smallestScreenWidthDp >= 600
+        val drawerW = resolvedDrawerWidthPx()
+        (sideDrawer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            if (lp.width != drawerW) {
+                lp.width = drawerW
+                sideDrawer.layoutParams = lp
+            }
+        }
+        if (!isTablet) return
+
+        val screenW = activity.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val cardW = safeDimenPx(R.dimen.disconnect_card_width, 380f)
+            .coerceAtMost((screenW * 0.90f).toInt().coerceAtLeast(260))
+        (disconnectOverlay.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = cardW
+            disconnectOverlay.layoutParams = lp
+        }
+        val ballSize = safeDimenPx(R.dimen.floating_ball_size, 52f)
+        (floatingBall.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = ballSize
+            lp.height = ballSize
+            floatingBall.layoutParams = lp
+        }
+        val hudMargin = safeDimenPx(R.dimen.hud_margin, 16f)
+        (hudContainer.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.setMargins(hudMargin, hudMargin, hudMargin, hudMargin)
+            hudContainer.layoutParams = lp
+        }
+        val hudTextPx = try {
+            activity.resources.getDimension(R.dimen.hud_text_size)
+        } catch (_: Resources.NotFoundException) {
+            0f
+        }
+        if (hudTextPx > 0f) {
+            txtHudMini.setTextSize(TypedValue.COMPLEX_UNIT_PX, hudTextPx)
+            txtHudDetailed.setTextSize(TypedValue.COMPLEX_UNIT_PX, hudTextPx)
+            txtHudDecoderDiag.setTextSize(TypedValue.COMPLEX_UNIT_PX, hudTextPx)
+        }
+        val barBottom = safeDimenPx(R.dimen.mouse_bar_margin_bottom, 20f)
+        (virtualMouseBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = barBottom
+            virtualMouseBar.layoutParams = lp
+        }
+        txtHostStatusBanner.maxWidth = safeDimenPx(R.dimen.banner_max_width, 520f)
     }
 
     fun performHapticTap(view: View) {
@@ -266,27 +347,125 @@ class SessionOverlayController(
 
     fun applyHudMode(mode: String) {
         when (mode) {
-            "hidden" -> hudContainer.visibility = View.GONE
+            "hidden" -> {
+                val diagFaultActive = txtHudDecoderDiag.visibility == View.VISIBLE
+                hudContainer.visibility = if (diagFaultActive) View.VISIBLE else View.GONE
+                txtHudMini.visibility = View.GONE
+                txtHudDetailed.visibility = View.GONE
+                btnHudCopyDiag.visibility = if (diagFaultActive) View.VISIBLE else View.GONE
+            }
             "detailed" -> {
                 hudContainer.visibility = View.VISIBLE
                 txtHudMini.visibility = View.GONE
                 txtHudDetailed.visibility = View.VISIBLE
+                btnHudCopyDiag.visibility = View.VISIBLE
             }
             else -> {
                 hudContainer.visibility = View.VISIBLE
                 txtHudMini.visibility = View.VISIBLE
                 txtHudDetailed.visibility = View.GONE
+                btnHudCopyDiag.visibility = if (txtHudDecoderDiag.visibility == View.VISIBLE) View.VISIBLE else View.GONE
             }
         }
     }
 
+    private fun resolvedBlacklistedCount(diag: DecoderDiagnostics? = latestDecoderDiagnostics ?: callbacks.getDecoderDiagnostics()): Int {
+        return maxOf(diag?.blacklistedCount ?: 0, settingsStore.getBlacklistedCodecs().size)
+    }
+
+    private fun refreshResetDecoderCacheLabel(diag: DecoderDiagnostics? = latestDecoderDiagnostics ?: callbacks.getDecoderDiagnostics()) {
+        val count = resolvedBlacklistedCount(diag)
+        btnResetDecoderCache?.text = "重置解码器缓存（已屏蔽解码器 $count）"
+    }
+
+    fun updateDecoderDiagnostics(diag: DecoderDiagnostics) {
+        latestDecoderDiagnostics = diag
+        refreshResetDecoderCacheLabel(diag)
+        val stats = latestHudStats ?: return
+        refreshDecoderDiagUi(stats, diag)
+    }
+
+    fun setPhysicalPointerActive(active: Boolean) {
+        if (physicalPointerActive == active) return
+        physicalPointerActive = active
+        updateModeUi()
+        if (::inputBridge.isInitialized) {
+            inputBridge.syncCursorOverlay()
+        }
+    }
+
+    fun toggleDrawer() {
+        if (drawerOpen) closeDrawer() else openDrawer()
+    }
+
+    fun copyDiagnosticsToClipboard() {
+        val stats = latestHudStats
+        val diag = stats?.decoderDiagnostics
+            ?: latestDecoderDiagnostics
+            ?: callbacks.getDecoderDiagnostics()
+            ?: DecoderDiagnostics()
+        val extra = LinkedHashMap<String, String>()
+        extra["activeRenderer"] = if (callbacks.isTextureRendererActive()) "texture" else "surface"
+        extra["harmonyCompatMode"] = callbacks.getSettings().harmonyCompatMode.toString()
+        extra["rendererUserPinned"] = callbacks.getSettings().rendererUserPinned.toString()
+        extra["已屏蔽解码器"] = resolvedBlacklistedCount(diag).toString()
+        if (stats != null) {
+            extra["transport"] = stats.transport
+            extra["rxFrames"] = stats.framesReceived.toString()
+            extra["rxFps"] = String.format(Locale.US, "%.1f", stats.fps)
+            extra["decFps"] = String.format(Locale.US, "%.1f", stats.decodedFps)
+            extra["renFps"] = String.format(Locale.US, "%.1f", stats.renderedFps)
+            extra["dispFps"] = String.format(Locale.US, "%.1f", stats.displayedFps)
+            extra["rttMs"] = String.format(Locale.US, "%.1f", stats.rttMs)
+            extra["networkDropped"] = stats.droppedFrames.toString()
+            extra["decoderStalls"] = stats.decoderStallCount.toString()
+        }
+        extra.putAll(callbacks.getDiagnosticExtraContext())
+        val text = diag.clipboardSummary(extra)
+        val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("CampusStreamDiagnostics", text))
+        Toast.makeText(activity, "已复制解码诊断信息到剪贴板", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun refreshDecoderDiagUi(stats: HudStats, diag: DecoderDiagnostics?) {
+        val effectiveFps = when {
+            stats.displayedFps > 0.5f -> stats.displayedFps
+            stats.renderedFps > 0.5f -> stats.renderedFps
+            else -> stats.decodedFps
+        }
+        val zeroOutputFault = effectiveFps < 0.5f && stats.framesReceived > 0L
+        if (zeroOutputFault) {
+            val label = diag?.shortStatusLabel() ?: "等待解码器初始化"
+            val hint = when {
+                diag?.rendererHint?.isNotBlank() == true -> "正在切换兼容渲染"
+                diag?.lastError?.isNotBlank() == true -> "解码重试中，可点「复制诊断」"
+                else -> "已收${stats.framesReceived}帧但0画面，建议开启「鸿蒙/卓易通兼容模式」"
+            }
+            txtHudDecoderDiag.text = "解码诊断: $label\n$hint"
+            txtHudDecoderDiag.visibility = View.VISIBLE
+            btnHudCopyDiag.visibility = View.VISIBLE
+            hudContainer.visibility = View.VISIBLE
+        } else {
+            txtHudDecoderDiag.visibility = View.GONE
+            applyHudMode(callbacks.getSettings().hudMode)
+        }
+    }
+
     fun updateHudStats(stats: HudStats, pacingModeName: String) {
+        latestHudStats = stats
+        val diag = stats.decoderDiagnostics ?: latestDecoderDiagnostics ?: callbacks.getDecoderDiagnostics()
+        if (diag != null) latestDecoderDiagnostics = diag
+
         val transportPart = if (stats.transport == "UDP") {
             if (stats.fecRecoveredFrames > 0L) "UDP FEC+${stats.fecRecoveredFrames}" else "UDP FEC"
         } else {
             "WSS"
         }
-        val fpsVal = if (stats.displayedFps > 0.5f) stats.displayedFps else stats.decodedFps
+        val fpsVal = when {
+            stats.displayedFps > 0.5f -> stats.displayedFps
+            stats.renderedFps > 0.5f -> stats.renderedFps
+            else -> stats.decodedFps
+        }
         val zoomPart = if (inputBridge.touchHandler.viewport.isZoomed) {
             String.format(Locale.US, " · %.1fx", inputBridge.touchHandler.viewport.zoomScale)
         } else {
@@ -305,10 +484,16 @@ class SessionOverlayController(
         )
 
         val res = if (stats.width > 0) "${stats.width}x${stats.height}" else "--"
-        val rendererLabel = if (callbacks.getSettings().rendererMode == "surface") "Surface" else "Texture"
+        val rendererLabel = if (callbacks.isTextureRendererActive()) "Texture" else "Surface"
+        val blacklistedCount = resolvedBlacklistedCount(diag)
+        val diagLine = if (diag != null) {
+            "\n解码器 ${diag.shortStatusLabel()} · 已屏蔽解码器 $blacklistedCount"
+        } else {
+            "\n已屏蔽解码器 $blacklistedCount"
+        }
         txtHudDetailed.text = String.format(
             Locale.US,
-            "%s · %s · %s · %s\n显%.0f/解%.0f/收%.0ffps · p95 %.0fms\n%.1fMbps · RTT %.1fms · %s\nFEC恢复 %d · 丢帧 %d",
+            "%s · %s · %s · %s\n显%.0f/解%.0f/收%.0ffps · p95 %.0fms\n%.1fMbps · RTT %.1fms · %s\nFEC恢复 %d · 丢帧 %d%s",
             stats.transport,
             stats.codec,
             res,
@@ -322,6 +507,7 @@ class SessionOverlayController(
             pacingModeName,
             stats.fecRecoveredFrames,
             stats.droppedFrames,
+            diagLine,
         )
 
         txtDrawerConnBadge.text = String.format(
@@ -332,6 +518,7 @@ class SessionOverlayController(
             fpsVal,
             stats.rttMs,
         )
+        refreshDecoderDiagUi(stats, diag)
     }
 
     fun updateDragLockVisual(dragLocked: Boolean) {
@@ -351,6 +538,7 @@ class SessionOverlayController(
             if (mode == TouchInputHandler.Mode.TRACKPAD) R.drawable.bg_card_selected else R.drawable.bg_card_dark
         )
         val showBar = !inputBridge.keyboardOpen &&
+            !physicalPointerActive &&
             mode == TouchInputHandler.Mode.VIRTUAL_MOUSE &&
             callbacks.getSettings().showFloatingMouseBar
         virtualMouseBar.visibility = if (showBar) View.VISIBLE else View.GONE
@@ -640,6 +828,7 @@ class SessionOverlayController(
     fun openDrawer() {
         if (drawerOpen) return
         drawerOpen = true
+        callbacks.onDrawerStateChanged(true)
         uiHandler.removeCallbacks(fadeBallRunnable)
         floatingBall.visibility = View.GONE
         syncDrawerFromState()
@@ -647,7 +836,7 @@ class SessionOverlayController(
         drawerScrim.visibility = View.VISIBLE
         drawerScrim.animate().alpha(1f).setDuration(180L).start()
 
-        val widthPx = (320f * activity.resources.displayMetrics.density)
+        val widthPx = resolvedDrawerWidthPx().toFloat()
         sideDrawer.translationX = widthPx
         sideDrawer.visibility = View.VISIBLE
         sideDrawer.animate().translationX(0f).setDuration(210L).start()
@@ -656,8 +845,9 @@ class SessionOverlayController(
     fun closeDrawer() {
         if (!drawerOpen) return
         drawerOpen = false
+        callbacks.onDrawerStateChanged(false)
         val widthPx = sideDrawer.width.takeIf { it > 0 }?.toFloat()
-            ?: (320f * activity.resources.displayMetrics.density)
+            ?: resolvedDrawerWidthPx().toFloat()
         drawerScrim.animate().alpha(0f).setDuration(160L).withEndAction {
             if (!drawerOpen) drawerScrim.visibility = View.GONE
         }.start()
@@ -681,6 +871,10 @@ class SessionOverlayController(
     }
 
     private fun wireHudPill() {
+        btnHudCopyDiag.setOnClickListener { v ->
+            performHapticTap(v)
+            copyDiagnosticsToClipboard()
+        }
         hudContainer.setOnClickListener {
             performHapticTap(it)
             val nextMode = when (callbacks.getSettings().hudMode) {
@@ -1015,6 +1209,7 @@ class SessionOverlayController(
         updateModeUi()
         updateZoomPillsUi(inputBridge.touchHandler.viewport.zoomScale)
         settingsBinder.bind(cur)
+        refreshResetDecoderCacheLabel()
         selectDrawerTab(activeTabIndex)
     }
 
@@ -1100,8 +1295,16 @@ class SessionOverlayController(
             callbacks.onRequestIdr(true)
             Toast.makeText(activity, "已请求刷新关键帧", Toast.LENGTH_SHORT).show()
         }
+        rootView.findViewById<View>(R.id.btn_drawer_copy_diag).setOnClickListener { v ->
+            performHapticTap(v)
+            copyDiagnosticsToClipboard()
+        }
         rootView.findViewById<View>(R.id.btn_drawer_disconnect).setOnClickListener {
             callbacks.onUserDisconnect()
+        }
+        settingsBinder.onResetDecoderCacheClicked = {
+            callbacks.onResetDecoderCache()
+            refreshResetDecoderCacheLabel()
         }
 
         for ((mod, btn) in modifierButtons) {

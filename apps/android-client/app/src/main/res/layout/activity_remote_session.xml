@@ -69,6 +69,32 @@
             android:textColor="#CBD5E1"
             android:textSize="11sp"
             android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/txt_hud_decoder_diag"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="1dp"
+            android:maxWidth="300dp"
+            android:textColor="#FBBF24"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/btn_hud_copy_diag"
+            android:layout_width="wrap_content"
+            android:layout_height="26dp"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_chip_active"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="复制诊断"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Non-blocking Top-Center UAC / UIPI / Capture Status Banner -->
@@ -989,6 +1015,18 @@
                         android:textColor="#F8FAFC"
                         android:textSize="12sp" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/btn_drawer_copy_diag"
+                    android:layout_width="match_parent"
+                    android:layout_height="38dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_chip_idle"
+                    android:gravity="center"
+                    android:text="复制诊断（解码器 / 渲染器状态）"
+                    android:textColor="#38BDF8"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/btn_drawer_disconnect"

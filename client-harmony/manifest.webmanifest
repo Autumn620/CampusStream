@@ -1,0 +1,19 @@
+{
+  "name": "CampusStream 鸿蒙平板端",
+  "short_name": "CampusStream",
+  "description": "华为 MatePad 鸿蒙原生体验低延迟校园网远程桌面",
+  "start_url": "/harmony/",
+  "scope": "/harmony/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#070b14",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/harmony/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

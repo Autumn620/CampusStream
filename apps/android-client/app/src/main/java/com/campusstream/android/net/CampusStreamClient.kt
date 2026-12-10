@@ -1,6 +1,7 @@
 package com.campusstream.android.net
 
 import android.os.Build
+import com.campusstream.android.media.DecoderDiagnostics
 import com.campusstream.android.media.SurfaceDrawMetrics
 import com.campusstream.android.network.DiscoveredHost
 import com.campusstream.android.network.LanMdnsDiscovery
@@ -74,7 +75,90 @@ data class HudStats(
     val fecRecoveredFrames: Long = 0L,
     val fecRecoveredChunks: Long = 0L,
     val fecPercent: Int = 15,
+    val decoderDiagnostics: DecoderDiagnostics? = null,
+    val decoderStallCount: Long = 0L,
 )
+
+/**
+ * Pure, testable loss classifier separating real network loss (seq gaps / unrecoverable UDP FEC drops)
+ * from local MediaCodec / surface stalls so decoder issues NEVER inflate droppedFrames or force WSS.
+ */
+class UdpFallbackLossTracker(
+    private val windowMs: Long = CampusStreamClient.UDP_FALLBACK_WINDOW_MS,
+    private val threshold: Int = CampusStreamClient.UDP_FALLBACK_DROP_THRESHOLD,
+) {
+    private val lock = Any()
+    private val udpLossTimestampsMs = ArrayDeque<Long>()
+    private val discontinuityTimestampsMs = ArrayDeque<Long>()
+
+    @Volatile var networkDroppedTotal: Long = 0L
+        private set
+
+    @Volatile var decoderStallTotal: Long = 0L
+        private set
+
+    @Volatile var latestDecoderDiagnostics: DecoderDiagnostics? = null
+        private set
+
+    fun recordNetworkDiscontinuity(
+        nowMs: Long,
+        udpActive: Boolean,
+        alreadyFallenBack: Boolean,
+        secureDesktopActive: Boolean,
+    ): Boolean {
+        synchronized(lock) {
+            networkDroppedTotal++
+            if (!udpActive || alreadyFallenBack || secureDesktopActive) return false
+            pruneOldLocked(discontinuityTimestampsMs, nowMs)
+            discontinuityTimestampsMs.addLast(nowMs)
+            return discontinuityTimestampsMs.size >= threshold
+        }
+    }
+
+    fun recordUdpFecDrops(
+        newDrops: Int,
+        nowMs: Long,
+        udpActive: Boolean,
+        alreadyFallenBack: Boolean,
+        secureDesktopActive: Boolean,
+    ): Boolean {
+        if (newDrops <= 0) return false
+        synchronized(lock) {
+            networkDroppedTotal += newDrops.toLong()
+            if (!udpActive || alreadyFallenBack || secureDesktopActive) return false
+            pruneOldLocked(udpLossTimestampsMs, nowMs)
+            repeat(newDrops.coerceAtMost(8)) { udpLossTimestampsMs.addLast(nowMs) }
+            return udpLossTimestampsMs.size >= threshold
+        }
+    }
+
+    /**
+     * Records a local decoder stall/diagnostic update ONLY.
+     * NEVER increments [networkDroppedTotal] and NEVER triggers UDP -> WSS fallback.
+     */
+    fun recordDecoderStall(diag: DecoderDiagnostics?): Boolean {
+        synchronized(lock) {
+            decoderStallTotal++
+            if (diag != null) {
+                latestDecoderDiagnostics = diag
+            }
+            return false
+        }
+    }
+
+    fun clearWindows() {
+        synchronized(lock) {
+            udpLossTimestampsMs.clear()
+            discontinuityTimestampsMs.clear()
+        }
+    }
+
+    private fun pruneOldLocked(deque: ArrayDeque<Long>, nowMs: Long) {
+        while (deque.isNotEmpty() && nowMs - deque.first() > windowMs) {
+            deque.removeFirst()
+        }
+    }
+}
 
 class CampusStreamClient(
     private var host: String,
@@ -94,6 +178,7 @@ class CampusStreamClient(
     private val surfaceDrawSnapshotProvider: (() -> SurfaceDrawMetrics.DrawSnapshot)? = null,
     private val pacingEnabledProvider: (() -> Boolean)? = null,
     private val currentCodecProvider: (() -> String)? = null,
+    private val decoderDiagnosticsProvider: (() -> DecoderDiagnostics)? = null,
     private val ipRecoveryProvider: ((hostId: String, expectedCertSha256: String) -> DiscoveredHost?)? = null,
     private val listener: Listener,
 ) {
@@ -211,9 +296,12 @@ class CampusStreamClient(
     @Volatile private var windowStartNs = System.nanoTime()
     @Volatile private var lastIdrReqMs = 0L
 
-    private val lossWindowLock = Any()
-    private val udpLossTimestampsMs = ArrayDeque<Long>()
-    private val decoderLossTimestampsMs = ArrayDeque<Long>()
+    private val lossTracker = UdpFallbackLossTracker(
+        windowMs = UDP_FALLBACK_WINDOW_MS,
+        threshold = UDP_FALLBACK_DROP_THRESHOLD,
+    )
+    private val decoderStallCountTotal = AtomicLong(0)
+    @Volatile private var latestReportedDiagnostics: DecoderDiagnostics? = null
 
     private val udpExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "CampusUdpSend").apply { isDaemon = true }
@@ -236,6 +324,12 @@ class CampusStreamClient(
 
     val isAutoFallbackActive: Boolean
         get() = autoFallbackTriggered.get()
+
+    val droppedFramesTotal: Long
+        get() = droppedCountTotal.get()
+
+    val decoderStallCount: Long
+        get() = decoderStallCountTotal.get()
 
     val activeHost: String
         get() = host
@@ -355,28 +449,38 @@ class CampusStreamClient(
     fun reportVideoDiscontinuity() {
         if (closed.get()) return
         droppedCountTotal.incrementAndGet()
-        if (activeTransport != "udp" || autoFallbackTriggered.get() || secureDesktopActive) return
-        val now = System.currentTimeMillis()
-        val shouldFallback = synchronized(lossWindowLock) {
-            pruneOld(decoderLossTimestampsMs, now, UDP_FALLBACK_WINDOW_MS)
-            decoderLossTimestampsMs.addLast(now)
-            decoderLossTimestampsMs.size >= UDP_FALLBACK_DROP_THRESHOLD
-        }
+        val shouldFallback = lossTracker.recordNetworkDiscontinuity(
+            nowMs = System.currentTimeMillis(),
+            udpActive = activeTransport == "udp",
+            alreadyFallenBack = autoFallbackTriggered.get(),
+            secureDesktopActive = secureDesktopActive,
+        )
         if (shouldFallback) {
             triggerAutoWssFallback("检测到 Wi-Fi UDP 连续丢帧，已自动切换 WSS 零花屏通道")
         }
     }
 
+    /**
+     * Records a local decoder stall/diagnostic event ONLY.
+     * Never increments [droppedCountTotal] and NEVER triggers UDP -> WSS auto-fallback.
+     */
+    fun reportDecoderStall(diag: DecoderDiagnostics) {
+        if (closed.get()) return
+        decoderStallCountTotal.incrementAndGet()
+        latestReportedDiagnostics = diag
+        lossTracker.recordDecoderStall(diag)
+    }
+
     private fun recordUdpReassemblyDrops(newDrops: Int) {
         if (newDrops <= 0 || closed.get()) return
         droppedCountTotal.addAndGet(newDrops.toLong())
-        if (activeTransport != "udp" || autoFallbackTriggered.get() || secureDesktopActive) return
-        val now = System.currentTimeMillis()
-        val shouldFallback = synchronized(lossWindowLock) {
-            pruneOld(udpLossTimestampsMs, now, UDP_FALLBACK_WINDOW_MS)
-            repeat(newDrops.coerceAtMost(8)) { udpLossTimestampsMs.addLast(now) }
-            udpLossTimestampsMs.size >= UDP_FALLBACK_DROP_THRESHOLD
-        }
+        val shouldFallback = lossTracker.recordUdpFecDrops(
+            newDrops = newDrops,
+            nowMs = System.currentTimeMillis(),
+            udpActive = activeTransport == "udp",
+            alreadyFallenBack = autoFallbackTriggered.get(),
+            secureDesktopActive = secureDesktopActive,
+        )
         if (shouldFallback) {
             triggerAutoWssFallback("检测到 Wi-Fi UDP 后向纠错不可恢复丢包，已自动切换 WSS 通道")
         }
@@ -392,22 +496,13 @@ class CampusStreamClient(
     }
 
     private fun clearLossWindows() {
-        synchronized(lossWindowLock) {
-            udpLossTimestampsMs.clear()
-            decoderLossTimestampsMs.clear()
-        }
+        lossTracker.clearWindows()
     }
 
     private fun cancelPendingReconnect() {
         synchronized(reconnectLock) {
             reconnectTask?.cancel(false)
             reconnectTask = null
-        }
-    }
-
-    private fun pruneOld(deque: ArrayDeque<Long>, nowMs: Long, windowMs: Long) {
-        while (deque.isNotEmpty() && nowMs - deque.first() > windowMs) {
-            deque.removeFirst()
         }
     }
 
@@ -1141,7 +1236,9 @@ class CampusStreamClient(
             val decoded = decodedFrameCounter?.invoke() ?: rendered
             val drawSnap = surfaceDrawSnapshotProvider?.invoke()
                 ?: SurfaceDrawMetrics.DrawSnapshot(displayedCount = rendered, p95IntervalMs = 0f, maxIntervalMs = 0f)
-            val displayedFps = drawSnap.displayedCount / spanSec
+            val renderedFps = rendered / spanSec
+            val surfaceDisplayedFps = drawSnap.displayedCount / spanSec
+            val displayedFps = resolveDisplayedFps(surfaceDisplayedFps, renderedFps)
             val bytes = windowBytes.getAndSet(0L)
             windowStartNs = nowNs
 
@@ -1154,7 +1251,7 @@ class CampusStreamClient(
                     fps = frames / spanSec,
                     decodedFps = decoded / spanSec,
                     displayedFps = displayedFps,
-                    renderedFps = displayedFps,
+                    renderedFps = renderedFps,
                     p95FrameMs = drawSnap.p95IntervalMs,
                     maxFrameMs = drawSnap.maxIntervalMs,
                     pacingEnabled = pacingEnabledProvider?.invoke() ?: true,
@@ -1166,6 +1263,8 @@ class CampusStreamClient(
                     fecRecoveredFrames = fecRecoveredFramesTotal.get(),
                     fecRecoveredChunks = fecRecoveredChunksTotal.get(),
                     fecPercent = activeFecPercent,
+                    decoderDiagnostics = decoderDiagnosticsProvider?.invoke() ?: latestReportedDiagnostics,
+                    decoderStallCount = decoderStallCountTotal.get(),
                 )
             )
         }, 1000, 1000, TimeUnit.MILLISECONDS)
@@ -1242,26 +1341,24 @@ class CampusStreamClient(
         )
     }
 
-    fun sendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int = 0) {
-        val obj = JSONObject()
-            .put("type", "input_mouse")
-            .put("mode", "abs")
-            .put("xNorm", xNorm.coerceIn(0f, 1f).toDouble())
-            .put("yNorm", yNorm.coerceIn(0f, 1f).toDouble())
-            .put("buttons", buttons)
-        if (wheelY != 0) obj.put("wheelY", wheelY)
-        sendInputPayload(obj)
+    fun sendMouseAbs(
+        xNorm: Float,
+        yNorm: Float,
+        buttons: Int,
+        wheelY: Int = 0,
+        wheelX: Int = 0,
+    ) {
+        sendInputPayload(buildMouseAbsPayload(xNorm, yNorm, buttons, wheelY, wheelX))
     }
 
-    fun sendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int = 0) {
-        val obj = JSONObject()
-            .put("type", "input_mouse")
-            .put("mode", "rel")
-            .put("dx", dx)
-            .put("dy", dy)
-            .put("buttons", buttons)
-        if (wheelY != 0) obj.put("wheelY", wheelY)
-        sendInputPayload(obj)
+    fun sendMouseRel(
+        dx: Int,
+        dy: Int,
+        buttons: Int,
+        wheelY: Int = 0,
+        wheelX: Int = 0,
+    ) {
+        sendInputPayload(buildMouseRelPayload(dx, dy, buttons, wheelY, wheelX))
     }
 
     fun sendKey(scancode: Int, vk: Int, extended: Boolean, down: Boolean) {
@@ -1394,6 +1491,46 @@ class CampusStreamClient(
             "ERR_SESSION_REVOKED",
             "ERR_FIXED_PIN_DISABLED",
         )
+
+        fun resolveDisplayedFps(surfaceDisplayedFps: Float, renderedFps: Float): Float {
+            return if (surfaceDisplayedFps > 0.5f) surfaceDisplayedFps else renderedFps
+        }
+
+        fun buildMouseAbsPayload(
+            xNorm: Float,
+            yNorm: Float,
+            buttons: Int,
+            wheelY: Int = 0,
+            wheelX: Int = 0,
+        ): JSONObject {
+            val obj = JSONObject()
+                .put("type", "input_mouse")
+                .put("mode", "abs")
+                .put("xNorm", xNorm.coerceIn(0f, 1f).toDouble())
+                .put("yNorm", yNorm.coerceIn(0f, 1f).toDouble())
+                .put("buttons", buttons)
+            if (wheelY != 0) obj.put("wheelY", wheelY)
+            if (wheelX != 0) obj.put("wheelX", wheelX)
+            return obj
+        }
+
+        fun buildMouseRelPayload(
+            dx: Int,
+            dy: Int,
+            buttons: Int,
+            wheelY: Int = 0,
+            wheelX: Int = 0,
+        ): JSONObject {
+            val obj = JSONObject()
+                .put("type", "input_mouse")
+                .put("mode", "rel")
+                .put("dx", dx)
+                .put("dy", dy)
+                .put("buttons", buttons)
+            if (wheelY != 0) obj.put("wheelY", wheelY)
+            if (wheelX != 0) obj.put("wheelX", wheelX)
+            return obj
+        }
 
         fun isTerminalDisconnectCode(code: String?): Boolean {
             val upper = code?.trim()?.uppercase().orEmpty()

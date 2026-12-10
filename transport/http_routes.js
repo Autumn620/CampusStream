@@ -88,6 +88,28 @@ export function sendJson(res, statusCode, obj) {
 }
 
 export function serveStaticFile(req, res, mount) {
+  const rawPathname = String(req.url || '/').split('?')[0].split('#')[0];
+  let decodedRawPath;
+  try {
+    decodedRawPath = decodeURIComponent(rawPathname);
+  } catch {
+    sendJson(res, 400, { error: 'ERR_BAD_URL' });
+    return true;
+  }
+
+  if (rawPathname === mount.prefix || rawPathname.startsWith(`${mount.prefix}/`)) {
+    const rawRel = decodedRawPath.slice(mount.prefix.length).replace(/^\/+/, '');
+    if (rawRel.includes('\0') || rawRel.includes('\\') || rawRel.includes(':')) {
+      sendJson(res, 403, { error: 'ERR_FORBIDDEN_PATH' });
+      return true;
+    }
+    const rawSegments = rawRel.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (rawSegments.some((s) => s === '.' || s === '..' || s.startsWith('.'))) {
+      sendJson(res, 403, { error: 'ERR_FORBIDDEN_PATH' });
+      return true;
+    }
+  }
+
   let reqPath;
   try {
     const urlObj = new URL(req.url || '/', 'https://localhost');
@@ -157,8 +179,9 @@ export function serveStaticFile(req, res, mount) {
     'Cache-Control': ext === '.html' || path.basename(targetPath) === 'sw.js' ? 'no-cache' : 'public, max-age=300',
     ...(mount.headers || {}),
   };
-  if (path.basename(targetPath) === 'sw.js') {
-    headers['Service-Worker-Allowed'] = '/';
+  if (path.basename(targetPath) === 'sw.js' && !headers['Service-Worker-Allowed']) {
+    headers['Service-Worker-Allowed'] =
+      mount.swScope || (mount.prefix === '/harmony' ? '/harmony/' : '/');
   }
 
   const data = fs.readFileSync(targetPath);
@@ -168,6 +191,29 @@ export function serveStaticFile(req, res, mount) {
   return true;
 }
 
+export function pickRootClientPrefix({ ua = '', clientParam = '', mounts } = {}) {
+  const available =
+    mounts === undefined || mounts === null
+      ? new Set(['/mobile', '/win', '/harmony'])
+      : new Set(
+          Array.from(mounts, (m) => (typeof m === 'string' ? m : m?.prefix))
+            .filter((p) => typeof p === 'string' && p.length > 0)
+            .map((p) => p.replace(/\/+$/, ''))
+        );
+  const has = (prefix) => available.has(prefix);
+  const param = String(clientParam || '').trim().toLowerCase();
+  if (param === 'win' && has('/win')) return '/win';
+  if (param === 'mobile' && has('/mobile')) return '/mobile';
+  if (param === 'harmony' && has('/harmony')) return '/harmony';
+  if (/OpenHarmony|HarmonyOS|ArkWeb/i.test(String(ua || '')) && has('/harmony')) {
+    return '/harmony';
+  }
+  if (has('/mobile')) return '/mobile';
+  if (has('/win')) return '/win';
+  if (has('/harmony')) return '/harmony';
+  return null;
+}
+
 export function buildStaticMounts(options, repoRoot) {
   const mounts = Array.isArray(options.staticMounts) ? [...options.staticMounts] : [];
   const staticRoot = path.resolve(options.defaultStaticRoot || repoRoot);
@@ -175,6 +221,7 @@ export function buildStaticMounts(options, repoRoot) {
     { prefix: '/shared', dir: path.join(staticRoot, 'client-shared') },
     { prefix: '/mobile', dir: path.join(staticRoot, 'client-mobile') },
     { prefix: '/win', dir: path.join(staticRoot, 'client-win') },
+    { prefix: '/harmony', dir: path.join(staticRoot, 'client-harmony'), swScope: '/harmony/' },
   ];
   for (const item of autoDirs) {
     if (fs.existsSync(item.dir) && fs.statSync(item.dir).isDirectory()) {
@@ -780,18 +827,49 @@ export function createHttpRequestHandler(ctx) {
 
     if (req.method === 'GET') {
       const mounts = buildStaticMounts(options, repoRoot);
+      const rawPathname = String(req.url || '/').split('?')[0].split('#')[0];
       for (const mount of mounts) {
-        if (pathname === mount.prefix || pathname.startsWith(mount.prefix + '/')) {
+        if (
+          mount.prefix === '/harmony' &&
+          pathname === '/harmony' &&
+          rawPathname === '/harmony'
+        ) {
+          res.writeHead(302, {
+            Location: `/harmony/${urlObj.search || ''}`,
+            'Cache-Control': 'no-store',
+            'Content-Length': '0',
+          });
+          res.end();
+          return;
+        }
+        if (
+          pathname === mount.prefix ||
+          pathname.startsWith(mount.prefix + '/') ||
+          rawPathname === mount.prefix ||
+          rawPathname.startsWith(mount.prefix + '/')
+        ) {
           serveStaticFile(req, res, mount);
           return;
         }
       }
       if (pathname === '/') {
-        const wantWin = urlObj.searchParams.get('client') === 'win';
-        const winMount = mounts.find((m) => m.prefix === '/win');
-        const mobileMount = mounts.find((m) => m.prefix === '/mobile');
-        const chosen = wantWin ? winMount || mobileMount : mobileMount || winMount;
+        const chosenPrefix = pickRootClientPrefix({
+          ua: req.headers['user-agent'] || '',
+          clientParam: urlObj.searchParams.get('client') || '',
+          mounts,
+        });
+        const chosen = chosenPrefix ? mounts.find((m) => m.prefix === chosenPrefix) : null;
         if (chosen) {
+          if (chosen.prefix === '/harmony') {
+            res.writeHead(302, {
+              Location: '/harmony/',
+              'Cache-Control': 'no-store',
+              Vary: 'User-Agent',
+              'Content-Length': '0',
+            });
+            res.end();
+            return;
+          }
           serveStaticFile({ ...req, url: `${chosen.prefix}/${chosen.indexFile || 'index.html'}` }, res, chosen);
           return;
         }

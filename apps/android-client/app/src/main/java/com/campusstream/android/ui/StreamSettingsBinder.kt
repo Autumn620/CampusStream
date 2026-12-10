@@ -4,9 +4,11 @@ import android.graphics.Color
 import android.view.View
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import com.campusstream.android.R
 import com.campusstream.android.storage.StreamQualityPreset
 import com.campusstream.android.storage.StreamSettings
+import com.campusstream.android.storage.StreamSettingsStore
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -15,7 +17,10 @@ import kotlin.math.roundToInt
  * Shared binder for [R.layout.view_stream_settings], reused across both the Home modal
  * and the RemoteSessionActivity right drawer Tab 3 without duplicating widget logic.
  */
-class StreamSettingsBinder(private val root: View) {
+class StreamSettingsBinder(
+    private val root: View,
+    var onResetDecoderCacheClicked: (() -> Unit)? = null,
+) {
 
     private var draft = StreamSettings()
     private var suppressSync = false
@@ -87,6 +92,8 @@ class StreamSettingsBinder(private val root: View) {
     private val seekScrollSens = root.findViewById<SeekBar>(R.id.seek_scroll_sens)
 
     private val swLowLatencyHw = root.findViewById<MaterialSwitch>(R.id.switch_setting_low_latency_hw)
+    private val swHarmonyCompat = root.findViewById<MaterialSwitch>(R.id.switch_setting_harmony_compat)
+    private val btnResetDecoderCache = root.findViewById<TextView>(R.id.btn_reset_decoder_cache)
     private val swFecProtect = root.findViewById<MaterialSwitch>(R.id.switch_setting_fec_protect)
     private val swAutoReconnect = root.findViewById<MaterialSwitch>(R.id.switch_setting_auto_reconnect)
     private val swMouseBar = root.findViewById<MaterialSwitch>(R.id.switch_setting_mouse_bar)
@@ -127,7 +134,7 @@ class StreamSettingsBinder(private val root: View) {
         wireOptionGroup(transportOptions) { draft = draft.copy(preferUdp = it) }
         wireOptionGroup(pacingOptions) { draft = draft.copy(pacingMode = it) }
         wireOptionGroup(rendererOptions) { mode ->
-            draft = draft.copy(rendererMode = mode)
+            draft = draft.copy(rendererMode = mode, rendererUserPinned = true)
             suppressSync = true
             swLowLatencyHw.isChecked = mode != "texture"
             suppressSync = false
@@ -158,8 +165,25 @@ class StreamSettingsBinder(private val root: View) {
         swLowLatencyHw.setOnCheckedChangeListener { _, checked ->
             if (suppressSync) return@setOnCheckedChangeListener
             val mode = if (checked) "surface" else "texture"
-            draft = draft.copy(rendererMode = mode)
+            draft = draft.copy(rendererMode = mode, rendererUserPinned = true)
             updateChipGroup(rendererOptions, mode)
+        }
+        swHarmonyCompat.setOnCheckedChangeListener { _, checked ->
+            if (suppressSync) return@setOnCheckedChangeListener
+            draft = if (checked) {
+                draft.copy(harmonyCompatMode = true, rendererUserPinned = false)
+            } else {
+                draft.copy(harmonyCompatMode = false)
+            }
+        }
+        btnResetDecoderCache.setOnClickListener {
+            val cb = onResetDecoderCacheClicked
+            if (cb != null) {
+                cb.invoke()
+            } else {
+                StreamSettingsStore(root.context).resetDecoderCache()
+                Toast.makeText(root.context, "已重置解码器缓存", Toast.LENGTH_SHORT).show()
+            }
         }
         swFecProtect.setOnCheckedChangeListener { _, checked ->
             if (suppressSync) return@setOnCheckedChangeListener
@@ -257,6 +281,7 @@ class StreamSettingsBinder(private val root: View) {
             txtScrollSens.text = String.format(Locale.US, "%.1fx", clean.scrollSensitivity)
 
             swLowLatencyHw.isChecked = clean.rendererMode != "texture"
+            swHarmonyCompat.isChecked = clean.harmonyCompatMode
             swFecProtect.isChecked = clean.fecPercent > 0
             swAutoReconnect.isChecked = clean.autoReconnect
             swMouseBar.isChecked = clean.showFloatingMouseBar

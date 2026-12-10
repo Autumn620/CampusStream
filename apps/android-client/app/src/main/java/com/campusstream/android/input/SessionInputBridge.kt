@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -46,7 +47,13 @@ class SessionInputBridge(
         fun isDrawerOpen(): Boolean
         fun isModalShowing(): Boolean
         fun onSendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int)
+        fun onSendMouseAbs(xNorm: Float, yNorm: Float, buttons: Int, wheelY: Int, wheelX: Int) {
+            onSendMouseAbs(xNorm, yNorm, buttons, wheelY)
+        }
         fun onSendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int)
+        fun onSendMouseRel(dx: Int, dy: Int, buttons: Int, wheelY: Int, wheelX: Int) {
+            onSendMouseRel(dx, dy, buttons, wheelY)
+        }
         fun onSendKey(scancode: Int, vk: Int, extended: Boolean, down: Boolean)
         fun onSendTextUtf8(text: String)
         fun onPerformHapticTap(view: View)
@@ -57,6 +64,10 @@ class SessionInputBridge(
         fun onAddHotkeyRequested()
         fun onCloseDrawerIfOpen()
         fun onRestoreSystemBars()
+        fun isTextureRendererActive(): Boolean = getSettings().rendererMode == "texture"
+        fun onPhysicalPointerActiveChanged(active: Boolean) {}
+        fun onToggleDrawerRequested() {}
+        fun onPointerCaptureStateChanged(captured: Boolean) {}
     }
 
     private val rootContainer: FrameLayout = rootView.findViewById(R.id.session_root)
@@ -84,10 +95,15 @@ class SessionInputBridge(
         private set
     private var lastImeBottomPx: Int = 0
     private var destroyed: Boolean = false
+    private val swallowedShortcutKeyCodes = HashSet<Int>()
+
+    val physicalKeyState: PhysicalKeyState = PhysicalKeyState { sc, vk, ext, down ->
+        callbacks.onSendKey(sc, vk, ext, down)
+    }
 
     val touchHandler: TouchInputHandler = TouchInputHandler(
-        onMouseAbs = { xn, yn, btn, wheel -> callbacks.onSendMouseAbs(xn, yn, btn, wheel) },
-        onMouseRel = { dx, dy, btn, wheel -> callbacks.onSendMouseRel(dx, dy, btn, wheel) },
+        onMouseAbs = { xn, yn, btn, wheel -> callbacks.onSendMouseAbs(xn, yn, btn, wheel, 0) },
+        onMouseRel = { dx, dy, btn, wheel -> callbacks.onSendMouseRel(dx, dy, btn, wheel, 0) },
         onViewportChanged = { applyViewportTransform() },
         onCursorChanged = { xn, yn, _ ->
             if (callbacks.getSettings().cursorAutoFollowZoom &&
@@ -103,6 +119,20 @@ class SessionInputBridge(
         onKeyEvent = { sc, vk, ext, down -> callbacks.onSendKey(sc, vk, ext, down) },
         onModifiersChanged = { handleModifiersChanged() },
     )
+
+    val physicalPointerController: PhysicalPointerController = PhysicalPointerController(
+        viewport = touchHandler.viewport,
+        onMouseAbs = { xn, yn, btn, wy, wx -> callbacks.onSendMouseAbs(xn, yn, btn, wy, wx) },
+        onMouseRel = { dx, dy, btn, wy, wx -> callbacks.onSendMouseRel(dx, dy, btn, wy, wx) },
+        onPhysicalPointerActiveChanged = { active -> handlePhysicalPointerActiveChanged(active) },
+        onPointerCaptureStateChanged = { captured -> callbacks.onPointerCaptureStateChanged(captured) },
+    )
+
+    val isPhysicalPointerActive: Boolean
+        get() = physicalPointerController.isPhysicalPointerActive
+
+    val isPointerCaptured: Boolean
+        get() = physicalPointerController.isPointerCaptured
 
     val imeSyncEngine: ImeSyncEngine = ImeSyncEngine(
         sendKey = { sc, vk, ext, down -> callbacks.onSendKey(sc, vk, ext, down) },
@@ -141,6 +171,8 @@ class SessionInputBridge(
         touchHandler.mode = settings.resolvedTouchMode()
         touchHandler.mouseSensitivity = settings.mouseSensitivity
         touchHandler.scrollSensitivity = settings.scrollSensitivity
+        physicalPointerController.mouseSensitivity = settings.mouseSensitivity
+        physicalPointerController.scrollSensitivity = settings.scrollSensitivity
         updateKeyboardModeUi()
         syncCursorOverlay()
     }
@@ -167,7 +199,7 @@ class SessionInputBridge(
 
     fun applyViewportTransform() {
         val vp = touchHandler.viewport
-        if (callbacks.getSettings().rendererMode != "texture") {
+        if (!callbacks.isTextureRendererActive()) {
             val fittedW = (vp.videoWidth * vp.baseScale).roundToInt().coerceAtLeast(1)
             val fittedH = (vp.videoHeight * vp.baseScale).roundToInt().coerceAtLeast(1)
             val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams
@@ -196,7 +228,8 @@ class SessionInputBridge(
     }
 
     fun syncCursorOverlay() {
-        val visible = touchHandler.mode == TouchInputHandler.Mode.VIRTUAL_MOUSE
+        val visible = touchHandler.mode == TouchInputHandler.Mode.VIRTUAL_MOUSE &&
+            !physicalPointerController.isPhysicalPointerActive
         if (!visible) {
             cursorOverlay.updateCursor(-100f, -100f, false, false)
             callbacks.onCursorUiSync(false)
@@ -258,15 +291,130 @@ class SessionInputBridge(
         }
     }
 
+    fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (callbacks.isDrawerOpen() || callbacks.isModalShowing()) {
+            PhysicalPointerController.applyCursorIcon(videoContainer, hideSystemCursor = false)
+            return false
+        }
+        return physicalPointerController.onGenericMotionEvent(event)
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) {
+            imeSyncEngine.onFinishComposingText()
+            releaseAllPhysicalInput()
+            PhysicalPointerController.applyCursorIcon(videoContainer, hideSystemCursor = false)
+        } else {
+            refreshPhysicalCursorIcon()
+        }
+    }
+
+    fun onPointerCaptureChanged(hasCapture: Boolean) {
+        physicalPointerController.onPointerCaptureChanged(hasCapture)
+    }
+
+    fun togglePointerCapture(): Boolean = physicalPointerController.togglePointerCapture()
+
+    fun onDrawerOrModalStateChanged() {
+        if (callbacks.isDrawerOpen() || callbacks.isModalShowing()) {
+            physicalKeyState.releaseAllHeldKeys()
+            physicalPointerController.releasePointerCapture()
+        }
+        refreshPhysicalCursorIcon()
+    }
+
+    fun releaseAllPhysicalInput(maskModifierRelease: Boolean = false) {
+        swallowedShortcutKeyCodes.clear()
+        physicalKeyState.releaseAllHeldKeys(maskModifierRelease = maskModifierRelease)
+        physicalPointerController.releaseHeldButtonsAndCapture()
+        touchHandler.clearStickyModifiers()
+        touchHandler.releaseAllVirtualButtons()
+    }
+
+    private fun handlePhysicalPointerActiveChanged(active: Boolean) {
+        refreshPhysicalCursorIcon()
+        syncCursorOverlay()
+        callbacks.onPhysicalPointerActiveChanged(active)
+    }
+
+    private fun refreshPhysicalCursorIcon() {
+        val hideLocalCursor = physicalPointerController.isPhysicalPointerActive &&
+            !callbacks.isDrawerOpen() &&
+            !callbacks.isModalShowing()
+        PhysicalPointerController.applyCursorIcon(videoContainer, hideLocalCursor)
+    }
+
     fun dispatchHardwareKeyEvent(event: KeyEvent, currentFocus: View?): Boolean? {
         val code = event.keyCode
-        val isLocalSystemKey = code == KeyEvent.KEYCODE_BACK ||
-            code == KeyEvent.KEYCODE_VOLUME_UP ||
+        val inDraftInput = currentFocus === edtKbDraft
+
+        if (event.action == KeyEvent.ACTION_UP && swallowedShortcutKeyCodes.remove(code)) {
+            return true
+        }
+
+        // Local-only chords (Ctrl+Alt+Shift+P/Q/K): never forwarded to Windows host.
+        if (!inDraftInput && event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD) {
+            val shortcut = AndroidKeyMapper.matchLocalShortcut(code, event.metaState)
+            if (shortcut != null) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        swallowedShortcutKeyCodes.add(code)
+                        if (event.repeatCount == 0) {
+                            when (shortcut) {
+                                LocalShortcut.TOGGLE_POINTER_CAPTURE -> {
+                                    physicalKeyState.releaseAllHeldKeys(maskModifierRelease = true)
+                                    physicalPointerController.togglePointerCapture()
+                                }
+                                LocalShortcut.RELEASE_ALL_INPUT -> {
+                                    releaseAllPhysicalInput(maskModifierRelease = true)
+                                }
+                                LocalShortcut.TOGGLE_DRAWER -> {
+                                    physicalKeyState.releaseAllHeldKeys(maskModifierRelease = true)
+                                    physicalPointerController.releasePointerCapture()
+                                    callbacks.onToggleDrawerRequested()
+                                }
+                            }
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        swallowedShortcutKeyCodes.remove(code)
+                    }
+                }
+                return true
+            }
+        }
+
+        // KEYCODE_BACK disambiguation: mouse right-click/back -> consume silently;
+        // hardware keyboard Esc/Back -> Win32 ESC; system nav -> let Activity handle exit.
+        if (code == KeyEvent.KEYCODE_BACK) {
+            return when (AndroidKeyMapper.classifyBackKey(event)) {
+                BackKeyAction.CONSUME_SILENTLY -> true
+                BackKeyAction.MAP_TO_ESCAPE -> {
+                    if (callbacks.isDrawerOpen() || callbacks.isModalShowing() || inDraftInput) {
+                        null
+                    } else {
+                        when (event.action) {
+                            KeyEvent.ACTION_DOWN -> {
+                                physicalKeyState.onKeyDown(Win32KeyCatalog.ESC, event.repeatCount, event.metaState)
+                                true
+                            }
+                            KeyEvent.ACTION_UP -> {
+                                physicalKeyState.onKeyUp(Win32KeyCatalog.ESC, event.metaState)
+                                true
+                            }
+                            else -> true
+                        }
+                    }
+                }
+                BackKeyAction.SYSTEM_NAV -> null
+            }
+        }
+
+        val isLocalSystemKey = code == KeyEvent.KEYCODE_VOLUME_UP ||
             code == KeyEvent.KEYCODE_VOLUME_DOWN ||
             code == KeyEvent.KEYCODE_VOLUME_MUTE ||
             code == KeyEvent.KEYCODE_POWER ||
             code == KeyEvent.KEYCODE_HEADSETHOOK
-        val inDraftInput = currentFocus === edtKbDraft
         if (!isLocalSystemKey && !callbacks.isDrawerOpen() && !callbacks.isModalShowing() && !inDraftInput &&
             event.deviceId != KeyCharacterMap.VIRTUAL_KEYBOARD
         ) {
@@ -274,13 +422,11 @@ class SessionInputBridge(
             if (spec != null) {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount == 0 || !spec.isModifier) {
-                            callbacks.onSendKey(spec.scancode, spec.vk, spec.extended, true)
-                        }
+                        physicalKeyState.onKeyDown(spec, event.repeatCount, event.metaState)
                         return true
                     }
                     KeyEvent.ACTION_UP -> {
-                        callbacks.onSendKey(spec.scancode, spec.vk, spec.extended, false)
+                        physicalKeyState.onKeyUp(spec, event.metaState)
                         return true
                     }
                 }
@@ -291,21 +437,28 @@ class SessionInputBridge(
 
     fun onPause() {
         imeSyncEngine.onFinishComposingText()
-        touchHandler.clearStickyModifiers()
-        touchHandler.releaseAllVirtualButtons()
+        releaseAllPhysicalInput()
     }
 
     fun onDestroy() {
         destroyed = true
         uiHandler.removeCallbacksAndMessages(null)
+        swallowedShortcutKeyCodes.clear()
+        physicalKeyState.releaseAllHeldKeys()
+        physicalPointerController.destroy()
         touchHandler.clearStickyModifiers()
         touchHandler.releaseAllVirtualButtons()
     }
 
     private fun wireVideoContainer() {
+        physicalPointerController.attachToView(context, videoContainer)
         videoContainer.setOnTouchListener { _, ev ->
-            if (callbacks.isDrawerOpen()) return@setOnTouchListener false
+            if (callbacks.isDrawerOpen() || callbacks.isModalShowing()) return@setOnTouchListener false
+            if (physicalPointerController.onMouseTouchEvent(ev)) return@setOnTouchListener true
             touchHandler.onTouchEvent(ev)
+        }
+        videoContainer.setOnGenericMotionListener { _, ev ->
+            dispatchGenericMotionEvent(ev)
         }
         videoContainer.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             val w = (r - l).coerceAtLeast(1)

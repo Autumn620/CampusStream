@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Default (phone / <sw600dp) layout dimensions matching activity_remote_session.xml -->
+    <dimen name="drawer_width">320dp</dimen>
+    <dimen name="disconnect_card_width">320dp</dimen>
+    <dimen name="hud_margin">12dp</dimen>
+    <dimen name="hud_text_size">11sp</dimen>
+    <dimen name="floating_ball_size">46dp</dimen>
+    <dimen name="mouse_bar_margin_bottom">16dp</dimen>
+    <dimen name="banner_max_width">420dp</dimen>
+</resources>

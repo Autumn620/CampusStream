@@ -1,6 +1,6 @@
-# CampusStream (`v1.8.0`)
+# CampusStream (`v1.8.1`)
 
-面向高校校园网多网卡环境的低延迟远程桌面系统——无需公网服务器中转，即使电脑同时开着 Clash / Mihomo TUN 或校园 VPN，也能通过物理校园网卡直连实现 **Windows 互控** 与 **Android 手机 / 平板远程控屏**。
+面向高校校园网多网卡环境的低延迟远程桌面系统——无需公网服务器中转，即使电脑同时开着 Clash / Mihomo TUN 或校园 VPN，也能通过物理校园网卡直连实现 **Windows 互控**、**Android 手机/平板** 与 **Huawei MatePad（HarmonyOS 5.x/6.x）远程控屏**。
 
 ---
 
@@ -17,9 +17,9 @@
   - UDP 链路内置 `18` 字节 **`CRCF` 交织异或前向纠错（FEC）** 与开机/休眠息屏 `DISPLAY_WAKING` 自动唤醒恢复。
 - **自包含打包，免配置 Python / FFmpeg**
   - Windows 安装包与便携版已内置独立 `campus-host-agent.exe` 与便携 FFmpeg，不依赖开发机 `.venv` 或 `uv` 环境。
-- **原生 Android 端 + 浏览器 PWA 备用端**
-  - Android 原生端支持 `虚拟鼠标 / 直触 / 触控板`、双指缩放、实时系统输入法同步（`ImeSyncEngine`）、自定义组合快捷键与 VSync 平滑锁帧（`H.264` / `H.265`）。
-  - 另内置 `/mobile/` 浏览器 PWA，方便 iPadOS 或免安装临时访问。
+- **Android 原生端（含卓易通容器适配）+ HarmonyOS `/harmony/` 平板 PWA**
+  - Android 原生端支持虚拟鼠标/直触/触控板、完整物理键鼠（插拔不断连、5 键鼠标与横向/纵向滚轮）、实时输入法同步及 **「鸿蒙兼容模式」**（自动切换 `TextureView` 回退与 4 档解码阶梯，防止容器黑屏 `0fps` 误切 WSS）。
+  - 新增 **`/harmony/` 华为鸿蒙平板 PWA**（HarmonyOS 5.x/6.x 华为浏览器 ArkWeb 横屏全屏），内置 `WebCodecs` 硬/软解、`MSE fMP4` 与 2D 诊断 4 档管线，另保留 `/mobile/` 供 iPadOS/手机临时访问。
 
 ---
 
@@ -27,21 +27,22 @@
 
 > 界面截图目录：[`docs/screenshots/`](docs/screenshots/)（实机界面截图将随后续 Release 更新补充）。
 
-- **Windows 桌面端**：首次使用角色引导（共享本机 / 远程控制），全新「首页 · 连接 · 设置」三标签极简布局与 3 档画质预设（`smooth` / `balanced` / `ultra`），支持托盘驻留、信任设备管理与审计日志查看。
-- **Android 原生端**：横屏低延迟画布搭配可拖拽悬浮鼠标条、贴合键盘顶部的实时拼音/热键辅助栏与右上角性能 HUD。
+- **Windows 桌面端**：首次使用角色引导（共享本机 / 远程控制），「首页 · 连接 · 设置」三标签布局（首页附一键复制 `/harmony/` 鸿蒙平板直连地址），支持托盘驻留、信任设备管理与审计日志查看。
+- **Android / HarmonyOS 平板端**：横屏低延迟画布搭配自动隐藏悬浮工具栏、实时解码器诊断 HUD（含 **「复制诊断」** 与 **「重置解码器」**）及外接磁吸键盘/鼠标支持。
 
 ---
 
 ## 30 秒快速开始
 
-前往 GitHub Releases 下载对应版本的 `v1.8.0` 发行包即可直接使用，无需搭建源码环境：
+前往 GitHub Releases 下载对应版本的 `v1.8.1` 发行包即可直接使用，无需搭建源码环境：
 
-| 端侧 | 下载产物 | 适用说明 |
+| 端侧 | 下载产物 / 访问方式 | 适用说明 |
 |---|---|---|
-| **Windows 安装版（推荐）** | `CampusStream-Setup-1.8.0.exe` | 支持自定义安装目录，安装时自动写入**仅限私网作用域**的防火墙规则 |
-| **Windows 便携版** | `CampusStream-1.8.0-win-x64-portable.zip` | 解压即用 `CampusStream.exe`；若防火墙拦截，在「设置 -> 高级与诊断」一键修复规则 |
-| **Android 手机 / 平板端** | `CampusStream-android.apk` | 支持 Android 8.0（API 26）及以上系统，扫码或输入 PIN 直连，免装根证书 |
-| **浏览器 PWA 备用端** | `https://<被控端IP>:48443/mobile/` | 适用 iPadOS / 临时网页访问，首次需按页面提示导入受限 `/ca.crt` |
+| **Windows 安装版（推荐）** | `CampusStream-Setup-1.8.1.exe` | 支持自定义安装目录，安装时自动写入**仅限私网作用域**的防火墙规则 |
+| **Windows 便携版** | `CampusStream-1.8.1-win-x64-portable.zip` | 解压即用 `CampusStream.exe`；若防火墙拦截，在「设置 -> 高级与诊断」一键修复规则 |
+| **Android 手机 / 平板 / 卓易通容器** | `CampusStream-android.apk` | 支持 Android 8.0+ 与 HarmonyOS 卓易通容器（设置可开 **「鸿蒙兼容模式」**），免装根证书 |
+| **HarmonyOS 平板专版 PWA（推荐纯血鸿蒙）** | `https://<PC-IP>:48443/harmony/` | MatePad HarmonyOS 5.x/6.x 华为浏览器（ArkWeb）直连全屏 PWA，支持磁吸键盘与蓝牙鼠标 |
+| **通用浏览器 PWA 备用端** | `https://<PC-IP>:48443/mobile/` | 适用 iPadOS / 手机临时网页访问，首次需按页面提示导入受限 `/ca.crt` |
 
 ---
 
@@ -50,30 +51,27 @@
 ### 第 1 步：在被控 Windows 电脑开启共享
 
 1. 运行 **CampusStream**，按首次引导选择 **「共享本机电脑」**（或切换至 **「首页」**）。
-2. 点击 **「开启本机共享」**。
-   - 出于校园网安全考虑，全新安装默认 `autoStartHost: false` 且关闭固定 PIN 无人值守；首次手动开启后会提示是否启用自动就绪。
-3. 页面随即生成当前物理校园网 IP、5 分钟轮换 6 位配对码、`campusrdp://v2/...` 二维码与链接；新设备配对时需您在置顶弹窗点击确认。
+2. 点击 **「开启本机共享」**（全新安装默认关闭 `autoStartHost` 与固定 PIN 无人值守）。
+3. 页面随即生成物理校园网 IP、5 分钟轮换 6 位配对码、`campusrdp://v2/...` 二维码与 **`https://<PC-IP>:48443/harmony/`** 平板直连地址；新设备配对需在置顶弹窗点击确认。
 
 ### 第 2 步：在主控端扫码或输入 PIN 连接
 
-- **Android 手机 / 平板**：
-  1. 打开 App 点击 **「扫码配对」** 扫描桌面端二维码（或手动输入校园网 IP 与 6 位 PIN）。
-  2. 首次连接同一台电脑时，确认并信任主机 TLS 证书指纹即可（**无需安装系统根证书**）。
-- **另一台 Windows 电脑**：
-  1. 打开 CampusStream 切换到 **「连接」**。
-  2. 粘贴 `campusrdp://v2/...` 链接，或输入对端 IP + 6 位动态配对码（已信任设备直接免密重连，关机后可用 WoL 远程唤醒）。
-- **浏览器 PWA 备用端（iPadOS / 免装 App）**：
-  1. 同一校园网下用浏览器打开 `https://<被控端IP>:48443/mobile/`。
-  2. 点击下载受限 `/ca.crt` 根证书，并在系统证书管理中安装并开启信任：
-     - **iOS / iPadOS**：Safari 下载描述文件 -> *设置 -> 通用 -> VPN 与设备管理* 安装 -> *关于本机 -> 证书信任设置* 中开启完全信任。
-     - **Android Chrome / Edge**：*设置 -> 安全 -> 加密与凭据 -> 安装证书 -> CA 证书* 选择 `campusstream-root-ca.crt`。
-  3. 刷新 `https://<被控端IP>:48443/mobile/`（确认锁图标正常），输入 6 位 PIN 即可使用，并可添加到主屏幕作为独立 PWA。
+- **Huawei MatePad（HarmonyOS 5.x/6.x 华为浏览器 `/harmony/` PWA）**：
+  1. 同一校园网下在华为浏览器打开 `https://<PC-IP>:48443/harmony/`（访问根路径 `/` 也会自动识别 HarmonyOS/ArkWeb 跳转）。
+  2. 首次需先设置平板锁屏密码并下载受限 `/ca.crt`，打开平板 *设置 -> 安全与隐私 -> 更多安全设置 -> 加密和凭据 -> 安装证书 -> CA 证书* 完成信任，**彻底重启华为浏览器**后确认锁图标正常，点击浏览器菜单 **「添加到桌面」** 以全屏横屏运行。
+  3. 输入 6 位配对码或粘贴 `campusrdp://v2/...` 链接即可连接（同源 `wss://` 通信，支持记住受信任设备）。
+- **Android 手机 / 平板 / 卓易通容器（`CampusStream-android.apk`）**：
+  1. 打开 App 点击 **「扫码配对」** 扫描二维码（或手动输入校园网 IP 与 6 位 PIN），首次确认并信任主机 TLS 指纹即可（**无需安装系统根证书**）。
+  2. 若运行在 HarmonyOS 卓易通等兼容容器中，建议在设置抽屉保持/开启 **「鸿蒙兼容模式」** 以启用 `TextureView` 渲染并绕开容器 HWC 黑屏。
+- **另一台 Windows 电脑 / 通用浏览器 `/mobile/`**：
+  1. Windows 客户端切换到 **「连接」** 粘贴 `campusrdp://v2/...` 或输入 IP + 配对码（支持 WoL 唤醒）。
+  2. iPadOS / Android 浏览器访问 `https://<PC-IP>:48443/mobile/`，导入 365 天受限 `/ca.crt` 后刷新使用。
 
 ### 第 3 步：流畅操控与随时踢出断开
 
-- **Android 端操控**：默认处于 `虚拟鼠标` 模式（带可视光标与悬浮左/右/滚轮条），顶栏可一键切换 `鼠标 / 直触 / 触控板`；点击底部 `⌨` 按钮可调出实时系统输入法同步与自定义快捷键。
-- **Windows 端操控**：默认使用 `Ctrl+Alt+Shift+` 作为控制栏/全屏/强解热键前缀（可在设置切回旧版 `Alt+Shift+`），支持文件直接拖拽上传与断线原因中文横幅提示。
-- **被控端一键断开**：只要有远端设备连入，被控电脑主屏顶部会显示置顶提示条 **「正在被 <设备名/IP> 远程控制 · [一键断开]」**，点击即可立即断开会话并释放所有按键。
+- **HarmonyOS `/harmony/` & Android 外接键鼠**：支持华为磁吸键盘与蓝牙鼠标/触控板，使用 `Ctrl+Alt+Shift+P` 切换鼠标锁定、`Ctrl+Alt+Shift+Q` 紧急释放全部卡住按键与锁定、`Ctrl+Alt+Shift+K` 呼出设置抽屉（保留全部 `F1–F12` 键，不占用裸 `F9`）；顶栏支持切换 Win32 直通 / 本地输入法及 **「复制诊断」**。
+- **Android 触屏操控**：默认 `虚拟鼠标` 模式（顶栏可切 `鼠标 / 直触 / 触控板`）；底部 `⌨` 按钮调出实时拼音同步与自定义快捷键。
+- **被控端一键断开**：远端连入期间，被控电脑主屏顶部强制展示 **「正在被 <设备名/IP> 远程控制 · [一键断开]」**。
 
 ---
 
@@ -92,56 +90,35 @@
 
 | 平台 | 操作 / 快捷键 | 功能说明 |
 |---|---|---|
-| **Android 触屏** | 单指拖动 / 悬浮条 `左键·滚轮·右键·拖选` | 虚拟鼠标精准点击、拖拽框选与网页滚动 |
-| **Android 触屏** | 双指捏合 / 双指拖动 | `1x–5x` 画面放大与局部细节平移 |
-| **Android 键盘** | 底部 `⌨` 按钮 + `[实时 / 草稿]` | 本地拼音组词上屏、换行/退格与 `Ctrl/Alt/Win` 单次或锁定组合键 |
-| **Windows 控屏** | `F9` / `Ctrl+Alt+Shift+Q` | 切换相对鼠标锁定 / 紧急释放卡住按键与鼠标锁定 |
-| **Windows 控屏** | 顶部居中拉手 + 右侧抽屉 | 切换画质、通道（`UDP` / `WSS`）、自定义组合快捷键与显示刷新率 |
+| **HarmonyOS `/harmony/`** | `Ctrl+Alt+Shift+P` / `Q` / `K` | 切换指针锁定 / 紧急释放全按键与锁定 / 开关侧边抽屉（完整保留 `F1–F12`） |
+| **HarmonyOS `/harmony/`** | 顶栏 HUD `请求关键帧` / `重置解码器` / `复制诊断` | 手动切换解码档位（HW/SW/MSE/诊断）并一键导出排障摘要 |
+| **Android 触屏 / 键鼠** | 悬浮条 `左键·滚轮·右键` / 双指捏合 | 虚拟鼠标精准操作、局部 `1x–5x` 缩放；接蓝牙鼠标时自动隐藏虚拟栏并支持 5 键与滚轮 |
+| **Windows 控屏** | `Ctrl+Alt+Shift+P/Q` 或 `F9` | 切换相对鼠标锁定 / 紧急释放卡住按键与鼠标锁定；支持文件拖拽上传 |
 
 ---
 
 ## 校园网安全模型（Campus LAN Security Model）
 
-CampusStream 默认运行在多人共用的开放校园局域网环境中，围绕「最小暴露 + 透明可控」设计了 4 层防护：
-
-1. **TLS 指纹锁定 + 可选 365 天私有网段限制 CA**
-   - Windows 与 Android 原生客户端直接校验主机证书 **SHA-256 指纹（Pinned TLS）**，**完全不需要在系统安装 Root CA**。
-   - 仅浏览器 PWA（`/mobile/`）需要下载 `/ca.crt`。`v1.7.0` 生成的本地 Root CA 有效期缩短为 **365 天**，并强制写入 RFC 5280 `nameConstraints`（仅允许 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8` 以及 `localhost` / `.local`），无法被用于签发任何公网域名证书。
-   - 老版本升级用户若检测到缺少 `nameConstraints` 的旧 CA，桌面端会提示一键轮换升级。
-2. **未鉴权状态脱敏与防暴力破解**
-   - 未经认证的远端请求访问 `GET /api/status` 仅返回服务端口与 TLS 指纹，绝不泄露主机名、显示器、网卡列表、在线设备或 PIN。
-   - 拦截 `123456` / `000000` / `520520` 等弱 PIN；单 IP 连续输错触发指数退避锁定（`30s -> 60s -> 120s -> 300s`），1 分钟内跨 IP 累计 15 次失败触发全局锁定 2 分钟。
-3. **Clash / Mihomo TUN 旁路与作用域防火墙**
-   - `IP_UNICAST_IF = 31` 与代理环境变量清洗确保流量绝不误入 `198.18.0.0/15`（`Meta` TUN）或本地代理端口。
-   - 安装包及桌面端 **「一键修复校园网防火墙」** 写入的入站规则严格限定 `remoteip` 为 `LocalSubnet` 与 RFC 1918 私网段，绝不对公网开放 `Any` 来源。
-4. **被控可见性与脱敏审计日志**
-   - 远控连接建立后，被控端主屏顶部强制展示置顶控制指示条（`control_indicator`）及红色 **[一键断开]** 按钮。
-   - 所有登录、失败、锁定与踢出事件均脱敏写入 `%LOCALAPPDATA%\CampusStream\audit.log`（绝不写入明文 PIN 或 Token）。
+1. **TLS 指纹锁定 + 365 天私有网段限制 CA**：Windows 与 Android 原生客户端直接校验主机证书 **SHA-256 指纹**，**无需安装 Root CA**；仅浏览器 PWA（`/harmony/`、`/mobile/`）需下载 `/ca.crt`。该 Root CA 有效期 **365 天** 且写入 RFC 5280 `nameConstraints`（仅限 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`127.0.0.0/8` 与 `localhost`/`.local`），无法签发公网域名证书。
+2. **未鉴权状态脱敏与防暴力破解**：未鉴权 `GET /api/status` 仅返回端口与指纹；拦截弱 PIN，单 IP 指数退避（`30s -> 60s -> 120s -> 300s`），1 分钟内跨 IP 累计 15 次失败全局锁定 2 分钟。
+3. **Clash / Mihomo TUN 旁路与作用域防火墙**：`IP_UNICAST_IF = 31` 与代理清洗确保流量不误入 `198.18.0.0/15`（`Meta` TUN）或 `Sangfor aTrust`；防火墙入站规则严格限定 `LocalSubnet` 与 RFC 1918 私网段。
+4. **被控可见性与脱敏审计日志**：被控端顶部强制显示控屏提示与 **[一键断开]**，事件脱敏记录于 `%LOCALAPPDATA%\CampusStream\audit.log`。
 
 ---
 
 ## 常见问题（FAQ）
 
 ### Q：用 Windows 客户端或 Android APK 时需要安装 `/ca.crt` 根证书吗？
-不需要。原生客户端采用证书 SHA-256 指纹锁定（Pinned TLS），扫码或首次确认指纹即可直连；只有使用手机/平板浏览器访问 `/mobile/` PWA 时才需要安装 `/ca.crt`。
+不需要。原生客户端采用证书 SHA-256 指纹锁定；仅平板/手机浏览器访问 `/harmony/` 或 `/mobile/` PWA 时才需要安装受限 `/ca.crt`。
 
-### Q：Windows 安装版和便携版有什么区别？
-安装版提供向导式安装、桌面/开始菜单快捷方式，并在安装时自动配置好 RFC 1918 私网作用域防火墙规则；便携版解压即用，若首次被 Windows 防火墙拦截，在桌面端点击 **「一键修复校园网防火墙」** 即可一键补齐规则。
+### Q：华为 MatePad（纯血鸿蒙 5.x/6.x 或卓易通容器）黑屏 `0fps` 或磁吸键盘断连怎么办？
+纯血鸿蒙推荐直接用华为浏览器访问 `https://<PC-IP>:48443/harmony/`（内建 WebCodecs 硬/软解 → MSE fMP4 → 诊断 4 档自动降级，若 MSE 不支持 HEVC 会自动请求切换 H.264）。若使用卓易通容器 APK，请在设置开启 **「鸿蒙兼容模式」**（切换 `TextureView` 渲染并屏蔽容器解码假丢包误切 WSS），配合 **「复制诊断」** 可导出解码器状态。
 
-### Q：同一校园网连不上或提示超时怎么办？
-请先在被控 Windows 端点击 **「一键修复校园网防火墙」**，并确认双方都在校园内网（关闭手机流量）；若同接一个宿舍路由器且无法互通，请在路由器设置中关闭 **AP 隔离（客户端隔离）**。
+### Q：同一校园网连不上、提示 UAC 点不动或开着 Clash / VPN 怎么办？
+点击桌面端 **「一键修复校园网防火墙」** 并确认路由器关闭 AP 隔离；CampusStream 会自动剔除 `198.18.0.0/15` 与 `Sangfor aTrust` 并以 `IP_UNICAST_IF = 31` 锁定物理网卡。仅操作管理员窗口时使用 **「以管理员权限重启」**。
 
-### Q：电脑开了 Clash / Mihomo TUN 或校园 VPN 会导致流量绕公网吗？
-不会。CampusStream 会离线识别并剔除 `198.18.0.0/15`（`Meta` TUN）与 `Sangfor aTrust` 等虚拟网卡，通过 `IP_UNICAST_IF = 31` 锁定物理网卡直连。
-
-### Q：遇到 Windows UAC 弹窗或管理员窗口点不动怎么办？
-由于 Windows UIPI 安全隔离，普通权限进程无法向 UAC 安全桌面或管理员窗口注入鼠标键盘。仅在需要远程操作高权限软件时，点击「共享本机」中的 **「以管理员权限重启」** 即可。
-
-### Q：为什么软件打开后默认没有自动开始共享？
-为防止全新安装后在公共校园网未经确认就暴露端口，`v1.7.0` 全新安装默认关闭 `autoStartHost`。你只需在首次手动开启共享后，按提示选择是否启用「以后启动自动共享」。
-
-### Q：休眠唤醒或开机黑屏息屏后还能连上吗？
-可以。被控端内置 `DISPLAY_WAKING` 自动唤醒与断流退避重启机制，桌面启动器也会在开机等待网卡分配 IP 期间自动重试；远控端在唤醒期间会显示短暂状态条并在首帧恢复后自动消失。
+### Q：为什么默认不自动共享？电脑休眠或息屏后还能连上吗？
+为避免在公共校园网未经确认暴露端口，全新安装默认关闭 `autoStartHost`（首次手动开启后可按提示启用）。被控端内置 `DISPLAY_WAKING` 息屏唤醒与断流自动重连机制，远控端在唤醒期间显示短暂状态条并在首帧恢复后自动消失。
 
 ---
 
@@ -150,15 +127,16 @@ CampusStream 默认运行在多人共用的开放校园局域网环境中，围�
 | 目录 | 说明 |
 |---|---|
 | `apps/windows-desktop/` | Windows Electron 一体桌面端（托盘、防火墙修复、置顶控制浮条与 NSIS 打包） |
-| `apps/android-client/` | Android 原生 Kotlin 客户端（`MediaCodec`、输入法同步、自定义快捷键） |
-| `host-agent/` & `transport/` | Python 采集编码引擎与 Node.js TLS/WSS/UDP 服务端（`CRCF` FEC + 鉴权防爆破） |
+| `apps/android-client/` | Android 原生 Kotlin 客户端（4 档 `MediaCodec`、`TextureView` 容器兼容、物理键鼠与输入法同步） |
+| `client-harmony/` | HarmonyOS 5.x/6.x 华为浏览器横屏 PWA（4 档视频管线、纯 JS fMP4 live muxer 与磁吸键鼠适配） |
+| `host-agent/` & `transport/` | Python 采集编码引擎与 Node.js TLS/WSS/UDP 服务端（`CRCF` FEC、`/harmony/` 路由与鉴权防爆破） |
 | `network/` | 离线校园物理网卡识别、`IP_UNICAST_IF = 31` 路由钉选与 365 天受限 Root CA |
 
 ---
 
 ## 开发者与源码构建
 
-如需从源码运行调试、执行全量测试或自行编译打包，请参阅 **[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（在 Windows PowerShell 中运行 Node 脚本请使用 `npm.cmd`）。
+如需从源码运行调试、执行全量测试或查看真机实测清单，请参阅 **[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**（Windows PowerShell 请使用 `npm.cmd`）。
 
 延伸技术文档：
 - [`docs/CAMPUS_NETWORK.md`](docs/CAMPUS_NETWORK.md) — 校园多网卡隔离与 `IP_UNICAST_IF = 31` 路由实测
@@ -170,5 +148,5 @@ CampusStream 默认运行在多人共用的开放校园局域网环境中，围�
 ## 开源许可与第三方声明
 
 - 本仓库第一方源码采用 **[MIT License](LICENSE)**（Copyright 2026 Autumn620 & CampusStream Contributors）。
-- Windows 发行包内随附的外部命令行二进制 **FFmpeg**（`Gyan.FFmpeg 9.1-essentials_build`）采用 **GNU GPL v3**（[`vendor/ffmpeg/LICENSE`](vendor/ffmpeg/LICENSE)），仅以独立外部子进程通过管道调用，不与主体代码静态或动态链接。
+- Windows 发行包内随附的外部命令行二进制 **FFmpeg**（`Gyan.FFmpeg 9.1-essentials_build`）采用 **GNU GPL v3**（[`vendor/ffmpeg/LICENSE`](vendor/ffmpeg/LICENSE)），仅以独立外部子进程通过管道调用。
 - 全部 Node.js、Electron、Python、PyInstaller（GPL-2.0 with Bootloader Exception）及 Android 开源依赖声明见 **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)**。

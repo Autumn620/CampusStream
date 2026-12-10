@@ -198,4 +198,74 @@ class StreamSettingsTest {
         assertEquals("live", invalid.imeSyncMode)
         assertEquals(false, invalid.showQuickHotkeyBar)
     }
+
+    @Test
+    fun harmonyCompatAndRendererPinnedDefaultsRoundTripAndDecoderCacheCodec() {
+        val defaults = StreamSettings()
+        assertEquals("surface", defaults.rendererMode)
+        assertEquals(false, defaults.rendererUserPinned)
+        assertEquals(false, defaults.harmonyCompatMode)
+
+        val compat = StreamSettings(
+            rendererMode = "texture",
+            rendererUserPinned = true,
+            harmonyCompatMode = true,
+        )
+        val restored = StreamSettings.fromJson(compat.toJson())
+        assertEquals("texture", restored.rendererMode)
+        assertTrue(restored.rendererUserPinned)
+        assertTrue(restored.harmonyCompatMode)
+
+        val key = DecoderCompatCache.cacheKey("HUAWEI/MatePad/ohos:12", "video/avc")
+        assertEquals("HUAWEI/MatePad/ohos:12|video/avc", key)
+
+        val encodedPositive = DecoderCompatCache.serializePositiveCache(
+            mapOf(
+                key to PersistedDecoderChoice(
+                    codecName = "c2.android.avc.decoder",
+                    tier = "SW_STD",
+                    rendererMode = "texture",
+                    updatedAtMs = 123456L,
+                ),
+            ),
+        )
+        val decodedPositive = DecoderCompatCache.parsePositiveCache(encodedPositive)
+        val choice = decodedPositive[key]
+        assertNotNull(choice)
+        assertEquals("c2.android.avc.decoder", choice!!.codecName)
+        assertEquals("SW_STD", choice.tier)
+        assertEquals("texture", choice.rendererMode)
+        assertEquals("c2.android.avc.decoder", choice.toPreferredHint()?.codecName)
+
+        val encodedBlacklist = DecoderCompatCache.serializeBlacklist(
+            listOf("OMX.hisi.video.decoder.avc", "OMX.hisi.video.decoder.avc", "  "),
+        )
+        val decodedBlacklist = DecoderCompatCache.parseBlacklist(encodedBlacklist)
+        assertEquals(setOf("OMX.hisi.video.decoder.avc"), decodedBlacklist)
+
+        // Fingerprint-keyed blacklist round-trip & isolation across OS upgrades
+        val fpOld = "HUAWEI/MatePad/ohos:5.0.0"
+        val fpNew = "HUAWEI/MatePad/ohos:5.1.0"
+        val encodedByFp = DecoderCompatCache.serializeBlacklistByFingerprint(
+            mapOf(
+                fpOld to listOf("OMX.hisi.video.decoder.avc", "OMX.hisi.video.decoder.avc"),
+                fpNew to listOf("c2.bad.hevc.decoder"),
+            ),
+        )
+        assertEquals(
+            setOf("OMX.hisi.video.decoder.avc"),
+            DecoderCompatCache.parseBlacklistForFingerprint(encodedByFp, fpOld),
+        )
+        assertEquals(
+            setOf("c2.bad.hevc.decoder"),
+            DecoderCompatCache.parseBlacklistForFingerprint(encodedByFp, fpNew),
+        )
+        assertTrue(
+            DecoderCompatCache.parseBlacklistForFingerprint(encodedByFp, "HUAWEI/MatePad/ohos:6.0.0").isEmpty(),
+        )
+        // Legacy un-keyed JSONArray blacklist is ignored after fingerprint keying
+        assertTrue(
+            DecoderCompatCache.parseBlacklistForFingerprint(encodedBlacklist, fpOld).isEmpty(),
+        )
+    }
 }

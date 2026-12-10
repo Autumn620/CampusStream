@@ -69,4 +69,42 @@ class Win32KeyCatalogTest {
         val restored = KeySpec.fromJson(f12!!.toJson())
         assertEquals(f12, restored)
     }
+
+    @Test
+    fun coversNumpadLocksMediaAndExtendedFunctionKeys() {
+        assertEquals(Triple(0x45, 0x90, true), Win32KeyCatalog.NUM_LOCK.toTriple())
+        assertEquals(Triple(0x46, 0x91, false), Win32KeyCatalog.SCROLL_LOCK.toTriple())
+
+        assertEquals(Triple(0x52, 0x60, false), Win32KeyCatalog.NUMPAD_0.toTriple())
+        assertEquals(Triple(0x4F, 0x61, false), Win32KeyCatalog.NUMPAD_1.toTriple())
+        assertEquals(Triple(0x50, 0x62, false), Win32KeyCatalog.NUMPAD_2.toTriple())
+        assertEquals(Triple(0x51, 0x63, false), Win32KeyCatalog.NUMPAD_3.toTriple())
+        assertEquals(Triple(0x4B, 0x64, false), Win32KeyCatalog.NUMPAD_4.toTriple())
+        assertEquals(Triple(0x4C, 0x65, false), Win32KeyCatalog.NUMPAD_5.toTriple())
+        assertEquals(Triple(0x4D, 0x66, false), Win32KeyCatalog.NUMPAD_6.toTriple())
+        assertEquals(Triple(0x47, 0x67, false), Win32KeyCatalog.NUMPAD_7.toTriple())
+        assertEquals(Triple(0x48, 0x68, false), Win32KeyCatalog.NUMPAD_8.toTriple())
+        assertEquals(Triple(0x49, 0x69, false), Win32KeyCatalog.NUMPAD_9.toTriple())
+        assertEquals(Triple(0x35, 0x6F, true), Win32KeyCatalog.NUMPAD_DIVIDE.toTriple())
+        assertEquals(Triple(0x37, 0x6A, false), Win32KeyCatalog.NUMPAD_MULTIPLY.toTriple())
+        assertEquals(Triple(0x4A, 0x6D, false), Win32KeyCatalog.NUMPAD_SUBTRACT.toTriple())
+        assertEquals(Triple(0x4E, 0x6B, false), Win32KeyCatalog.NUMPAD_ADD.toTriple())
+        assertEquals(Triple(0x53, 0x6E, false), Win32KeyCatalog.NUMPAD_DOT.toTriple())
+        assertEquals(Triple(0x1C, 0x0D, true), Win32KeyCatalog.NUMPAD_ENTER.toTriple())
+
+        assertEquals(Triple(0x64, 0x7C, false), Win32KeyCatalog.F13.toTriple())
+        assertEquals(Triple(0x6E, 0x86, false), Win32KeyCatalog.F23.toTriple())
+        assertEquals(Triple(0x76, 0x87, false), Win32KeyCatalog.F24.toTriple())
+
+        assertEquals(Triple(0x22, 0xB3, true), Win32KeyCatalog.MEDIA_PLAY_PAUSE.toTriple())
+        assertEquals(Triple(0x24, 0xB2, true), Win32KeyCatalog.MEDIA_STOP.toTriple())
+        assertEquals(Triple(0x19, 0xB0, true), Win32KeyCatalog.MEDIA_NEXT.toTriple())
+        assertEquals(Triple(0x10, 0xB1, true), Win32KeyCatalog.MEDIA_PREVIOUS.toTriple())
+        assertEquals(Triple(0x20, 0xAD, true), Win32KeyCatalog.VOLUME_MUTE.toTriple())
+
+        assertEquals(Win32KeyCatalog.F24, Win32KeyCatalog.findById("F24"))
+        assertEquals(Win32KeyCatalog.NUM_LOCK, Win32KeyCatalog.findById("num_lock"))
+        assertEquals(Win32KeyCatalog.NUMPAD_DIVIDE, Win32KeyCatalog.findById("NUMPAD_DIVIDE"))
+        assertEquals(Win32KeyCatalog.MEDIA_PLAY_PAUSE, Win32KeyCatalog.findById("MEDIA_PLAY_PAUSE"))
+    }
 }

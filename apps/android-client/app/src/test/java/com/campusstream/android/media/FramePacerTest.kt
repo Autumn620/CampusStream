@@ -306,4 +306,72 @@ class FramePacerTest {
         assertTrue(immediateDropped.isEmpty())
         assertEquals(0, pacer.pendingCount)
     }
+
+    @Test
+    fun vsyncStallWatchdog_fallsBackToImmediateRenderAfter150Ms() {
+        val pacer = FramePacer(mode = PacingMode.SMOOTH).apply {
+            targetFps = 60
+        }
+        val rendered = mutableListOf<Int>()
+        val dropped = mutableListOf<Int>()
+
+        // Decoded frames arrive at 0ms and 16ms, but Choreographer VSync never fires
+        pacer.onDecodedBuffer(10, 0L, { rendered.add(it) }, { dropped.add(it) })
+        pacer.onDecodedBuffer(11, 16_000_000L, { rendered.add(it) }, { dropped.add(it) })
+        assertTrue(rendered.isEmpty())
+        assertFalse(pacer.vsyncStallFallbackActive)
+
+        // At 100ms (< 150ms), watchdog should not trigger yet
+        assertFalse(pacer.checkVsyncStall(100_000_000L, { rendered.add(it) }, { dropped.add(it) }))
+        assertFalse(pacer.vsyncStallFallbackActive)
+        assertTrue(rendered.isEmpty())
+
+        // At 150ms, watchdog triggers immediate fallback, drops stale frame 10, renders latest frame 11
+        assertTrue(pacer.checkVsyncStall(150_000_000L, { rendered.add(it) }, { dropped.add(it) }))
+        assertTrue(pacer.vsyncStallFallbackActive)
+        assertFalse(pacer.isEffectivelyPacing)
+        assertEquals(1, pacer.vsyncStallCount)
+        assertEquals(listOf(10), dropped)
+        assertEquals(listOf(11), rendered)
+        assertEquals(0, pacer.pendingCount)
+
+        // Subsequent decoded frames render immediately without waiting for Choreographer
+        pacer.onDecodedBuffer(12, 166_000_000L, { rendered.add(it) }, { dropped.add(it) })
+        pacer.onDecodedBuffer(13, 183_000_000L, { rendered.add(it) }, { dropped.add(it) })
+        assertEquals(listOf(11, 12, 13), rendered)
+        assertEquals(0, pacer.pendingCount)
+    }
+
+    @Test
+    fun compatMode_capsQueueDepthToTwoEvenInSmoothMode() {
+        val pacer = FramePacer(mode = PacingMode.SMOOTH).apply {
+            targetFps = 60
+        }
+        assertEquals(4, pacer.maxQueueDepth)
+
+        val rendered = mutableListOf<Int>()
+        val dropped = mutableListOf<Int>()
+
+        // Queue 4 frames in SMOOTH mode
+        for (i in 0 until 4) {
+            pacer.onDecodedBuffer(i, i * 1_000_000L, { rendered.add(it) }, { dropped.add(it) })
+        }
+        assertEquals(4, pacer.pendingCount)
+        assertTrue(dropped.isEmpty())
+
+        // Enabling compat mode (SW decoder or container) immediately caps depth <= 2
+        pacer.setCompatMode(true) { dropped.add(it) }
+        assertEquals(2, pacer.maxQueueDepth)
+        assertEquals(2, pacer.pendingCount)
+        assertEquals(listOf(0, 1), dropped)
+
+        // Adding another frame drops oldest to maintain depth <= 2
+        pacer.onDecodedBuffer(4, 10_000_000L, { rendered.add(it) }, { dropped.add(it) })
+        assertEquals(2, pacer.pendingCount)
+        assertEquals(listOf(0, 1, 2), dropped)
+
+        // Disabling compat mode restores SMOOTH depth 4
+        pacer.setCompatMode(false)
+        assertEquals(4, pacer.maxQueueDepth)
+    }
 }

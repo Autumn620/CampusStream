@@ -178,7 +178,7 @@ export const tests = [
       // Check local file references in package.json scripts
       const resolvedScripts = [];
       const scriptDirs =
-        '(?:network|host-agent|transport|benchmarks|client-win|client-mobile|client-shared|super-screen|scripts)';
+        '(?:network|host-agent|transport|benchmarks|client-win|client-mobile|client-harmony|client-shared|super-screen|scripts)';
       const scriptTargetRe = new RegExp(
         `(?:"(${scriptDirs}[\\\\/][^"]+)"|'(${scriptDirs}[\\\\/][^']+)'|(?:^|\\s)(${scriptDirs}[\\\\/][^\\s"']+))`,
         'g'

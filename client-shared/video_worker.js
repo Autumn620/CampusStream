@@ -169,7 +169,7 @@ async function selectSupportedConfig(codec, sps, pps, vps) {
 
   // Primary path: Annex-B mode (no description)
   for (const codecStr of unique) {
-    for (const hw of ['prefer-hardware', 'no-preference']) {
+    for (const hw of ['prefer-hardware', 'no-preference', 'prefer-software']) {
       try {
         const res = await VideoDecoder.isConfigSupported({
           codec: codecStr,
@@ -198,7 +198,7 @@ async function selectSupportedConfig(codec, sps, pps, vps) {
     }
     if (desc) {
       for (const codecStr of unique) {
-        for (const hw of ['prefer-hardware', 'no-preference']) {
+        for (const hw of ['prefer-hardware', 'no-preference', 'prefer-software']) {
           try {
             const res = await VideoDecoder.isConfigSupported({
               codec: codecStr,

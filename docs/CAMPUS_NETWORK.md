@@ -14,7 +14,7 @@ Verified on `LAPTOP-ACTJM6T3` (`Windows 11 Home China 10.0.26200`) using `node n
 | `26` | `本地连接` | `Sangfor aTrust VNIC` | `169.254.72.2` | — | — | **REJECTED** (`DISCONNECTED` / `VIRTUAL_ADAPTER` via `atrust\|sangfor` metadata) |
 | `11` | `本地连接* 1` | `Microsoft Wi-Fi Direct Virtual Adapter` | `169.254.154.60` | — | — | **REJECTED** (`DISCONNECTED` / `APIPA_CIDR` / `VIRTUAL_ADAPTER`) |
 | `16` | `本地连接* 2` | `Microsoft Wi-Fi Direct Virtual Adapter #2` | `169.254.209.153` | — | — | **REJECTED** (`DISCONNECTED` / `APIPA_CIDR` / `VIRTUAL_ADAPTER`) |
-| `21` | `蓝牙网络连接 3` | `Bluetooth Device (Personal Area Network) #3` | `169.254.179.231` | — | — | **REJECTED** (`DISCONNECTED` / `VIRTUAL_ADAPTER`) |
+| `21` | `蓝牙网络连接 3` | `Bluetooth Device (Personal Area Network) #3` | `169.254.179.231` | — | — | **REJECTED** (`DISCONNECTED` / `APIPA_CIDR` / `VIRTUAL_ADAPTER`) |
 | `1` | `Loopback Pseudo-Interface 1` | `Software Loopback Interface` | `127.0.0.1/8` | — | — | **REJECTED** (`LOOPBACK` unless `--allow-loopback`) |
 
 - **No Public IPv6**: `IPv6Address` is empty across campus interfaces; all discovery and media transport operate over IPv4.
@@ -62,8 +62,8 @@ Verified directly via `verifyCrossSubnetEgress({ ifIndex: 8, localIpv4: '10.21.3
 
 Standard multicast DNS (`224.0.0.251:5353`) is link-local and cannot cross campus VLAN boundaries (`10.21.35.0/24 <-> 10.21.160.0/21`). CampusStream combines four discovery mechanisms:
 
-1. **Multi-NIC Pairing Bundle (`campusrdp://v1/...` URI + QR Code + 6-digit PIN)**:
-   - `host_daemon.js` embeds all valid physical campus NIC endpoints (`endpoints: [{ ip, httpsPort, udpPort, ifIndex, linkSpeedMbps, kind }]`) plus `certSha256` into a `campusrdp://v1/...` URI and scannable QR code (`GET /api/pairing` or terminal startup output).
+1. **Multi-NIC Pairing Bundle (`campusrdp://v2/...` & `v1` URI + QR Code + 6-digit PIN)**:
+   - `host_daemon.js` embeds all valid physical campus NIC endpoints (`endpoints: [{ ip, httpsPort, udpPort, ifIndex, linkSpeedMbps, kind }]`) plus `certSha256` into a `campusrdp://v2/...` (or legacy `v1`) URI and scannable QR code (`GET /api/pairing` or terminal startup output).
 2. **Staggered Parallel Endpoint Racer (`network/discovery.js: probeAndSelectBestEndpoint`)**:
    - The Windows client races `CRDP` UDP probes and `IP_UNICAST_IF`-pinned TLS `/healthz` checks across every advertised host endpoint, scoring paths in `balanced` (lowest RTT) or `throughput` (link speed + RTT) mode.
 3. **Optional Metadata-Only Campus Rendezvous (`network/rendezvous.js`, port `48450`)**:
@@ -73,7 +73,7 @@ Standard multicast DNS (`224.0.0.251:5353`) is link-local and cannot cross campu
 
 ---
 
-## 5. International-Route Proxy Isolation & LAN TLS Root CA
+## 5. International-Route Proxy Isolation, LAN TLS Root CA & HarmonyOS / Container Clients
 
 Campus networks with international internet connectivity often run local Clash/Mihomo/v2ray proxies (`127.0.0.1:7897`) alongside `Meta` TUN. CampusStream guarantees campus media never traverses international routes or local HTTP proxies:
 
@@ -81,8 +81,12 @@ Campus networks with international internet connectivity often run local Clash/M
   - `buildSanitizedProxyEnv()` strips `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, sets `NODE_USE_ENV_PROXY=0`, and populates `NO_PROXY` for `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,localhost`.
   - `createDirectHttpAgents()` uses explicit pinned `http.Agent` / `https.Agent` instances bypassing global proxy env vars.
 - **LAN TLS Root CA (`network/tls_ca.js`)**:
-  - Generates a local Root CA (`3650` days validity) and a LAN leaf certificate (`90` days) containing **only** validated physical campus IP SANs + `127.0.0.1` (explicitly rejecting `198.18.0.0/15` and `169.254.0.0/16` SANs).
-  - Enables `isSecureContext === true` for `WebCodecs` (`VideoDecoder`, `AudioWorklet`) on Windows Desktop (`http://127.0.0.1:<localPort>` bridge) and Mobile/Tablet PWA (`https://<campus-ip>:48443/mobile/` after trusting `/ca.crt`).
+  - Generates a local Root CA (`365` days validity, RFC 5280 `nameConstraints` restricted to `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `localhost`, `.local`) and a LAN leaf certificate (`90` days) containing **only** validated physical campus IP SANs + `127.0.0.1` (explicitly rejecting `198.18.0.0/15` and `169.254.0.0/16` SANs).
+  - Enables `isSecureContext === true` for `WebCodecs` (`VideoDecoder`, `AudioWorklet`) and `MSE` on Windows Desktop (`http://127.0.0.1:<localPort>` bridge), HarmonyOS ArkWeb PWA (`/harmony/`), and Mobile PWA (`/mobile/`) after trusting `/ca.crt`.
+- **HarmonyOS 5.x/6.x MatePad PWA (`/harmony/`) & DroI / 卓易通 Container APK**:
+  - Huawei Browser (`OpenHarmony`/`HarmonyOS`/`ArkWeb` UA) visiting `/` is automatically redirected to `/harmony/` (`pickRootClientPrefix`), which connects strictly same-origin (`wss://${location.host}/ws` and relative `/api/*`) with zero external or public-IP probes.
+  - On HarmonyOS 5/6, `getCaTrustInstructions().harmonyos` requires setting a tablet lockscreen PIN before importing `/ca.crt` via *Settings -> Security & privacy -> More security settings -> Encryption & credentials -> Install certificate -> CA certificate*, followed by a full Huawei Browser restart.
+  - Android APK (`CampusStream-android.apk`, including DroI/卓易通 containers) uses SHA-256 certificate pinning (no Root CA install needed) and isolates decoder/surface stalls (`reportDecoderStall`) from real UDP packet discontinuities (`reportVideoDiscontinuity`), so container `TextureView` fallback / **"鸿蒙兼容模式"** never falsely forces UDP→WSS fallback on low-RTT campus LAN links.
 
 ---
 

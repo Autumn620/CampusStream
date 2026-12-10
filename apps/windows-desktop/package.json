@@ -1,6 +1,6 @@
 {
   "name": "campusstream-desktop",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "private": true,
   "description": "CampusStream unified Windows desktop application (Host + Client)",
   "main": "main.cjs",
@@ -83,6 +83,20 @@
       {
         "from": "../../client-shared",
         "to": "core/client-shared",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../../client-mobile",
+        "to": "core/client-mobile",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../../client-harmony",
+        "to": "core/client-harmony",
         "filter": [
           "**/*"
         ]

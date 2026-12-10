@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.Surface
 import com.campusstream.android.protocol.CrPacket
@@ -17,21 +18,57 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Asynchronous MediaCodec H.264/HEVC decoder running on a dedicated high-priority HandlerThread
- * paired with Choreographer VSync frame pacing and strict frame-continuity protection.
+ * Asynchronous MediaCodec H.264/HEVC decoder running on a dedicated high-priority HandlerThread.
+ *
+ * Features:
+ * - Pure GOP continuity guard ([FrameContinuityGuard]) that NEVER reports waiting deltas or
+ *   local decoder faults as network packet loss.
+ * - 4-step format bring-up ladder via [VideoCodecSelector] (`HW_LL` -> `HW_STD` -> `HW_INLINE` ->
+ *   `SW_STD` / `SW_INLINE`) with persisted last-good prioritization, stream-scoped blacklisting,
+ *   and dynamic `KEY_MAX_INPUT_SIZE` on LL/STD rungs (keeping `*_INLINE` bare).
+ * - Container / HarmonyOS compatibility mode skipping `HW_LL` and `Surface.setFrameRate()`,
+ *   capping pacer depth <= 2, and enforcing a 150ms Choreographer VSync stall watchdog.
+ * - Real compositor render confirmation via `OnFrameRenderedListener` and [notifySurfaceFrameDrawn]
+ *   gating `onDecoderSucceeded` and the signal-split zero-output watchdog (2.5s & >= 15 packets,
+ *   plus 4.0s dead-codec hard timeout armed at `MediaCodec.start()`).
  */
 class HardwareVideoDecoder(
     private val onNeedIdr: () -> Unit,
     private val onVideoSizeChanged: (width: Int, height: Int) -> Unit,
     private val onContinuityBreak: (() -> Unit)? = null,
     private val onFrameRendered: ((renderTimeNs: Long) -> Unit)? = null,
+    private val onNetworkDiscontinuity: (() -> Unit)? = null,
+    private val onDecoderDiagnostics: ((DecoderDiagnostics) -> Unit)? = null,
+    private val onRendererFallbackSuggested: ((reason: String) -> Unit)? = null,
+    private val onCodecUnsupported: ((reason: UnsupportedReason) -> Unit)? = null,
+    private val onDecoderSucceeded: ((codecName: String, tier: DecoderLadderTier, mime: String) -> Unit)? = null,
+    private val onCodecBlacklisted: ((codecName: String, tier: DecoderLadderTier, reason: String) -> Unit)? = null,
+    initialHarmonyCompatMode: Boolean = false,
+    initialContainerCompat: ContainerCompatReport? = null,
+    initialBlacklistedCodecs: Set<String> = emptySet(),
+    initialPreferredDecoder: ((mime: String) -> PreferredDecoderHint?)? = null,
 ) {
     private val alive = AtomicBoolean(true)
     private val continuityGuard = FrameContinuityGuard()
+    private val csdCache = ParameterSetCache()
+    private val codecListCache = CodecListCache()
+    private val attemptTracker = DecoderAttemptTracker()
     private val decodedWindowCounter = AtomicInteger(0)
     private val presentedWindowCounter = AtomicInteger(0)
+    private val totalDecodedCounter = AtomicLong(0L)
     private val totalRenderedCounter = AtomicLong(0L)
+    private val totalConfirmedRenderedCounter = AtomicLong(0L)
     private val framePacer = FramePacer(mode = PacingMode.SMOOTH)
+
+    val containerCompatReport: ContainerCompatReport by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        initialContainerCompat ?: ContainerCompatDetector.detect(
+            codecNames = VideoCodecSelector.enumerateSystemVideoDecoderNames(),
+        )
+    }
+
+    @Volatile
+    var harmonyCompatMode: Boolean = initialHarmonyCompatMode
+        private set
 
     @Volatile
     var currentCodec: String = "h264"
@@ -45,6 +82,18 @@ class HardwareVideoDecoder(
     var pacingMode: PacingMode = PacingMode.SMOOTH
         private set
 
+    @Volatile
+    private var preferredDecoderProvider: ((mime: String) -> PreferredDecoderHint?)? = initialPreferredDecoder
+
+    @Volatile
+    private var persistedBlacklistedCodecs: Set<String> = initialBlacklistedCodecs.toSet()
+
+    @Volatile
+    private var latestDiagnostics: DecoderDiagnostics = DecoderDiagnostics()
+
+    private val isContainerOrCompat: Boolean
+        get() = harmonyCompatMode || containerCompatReport.isLikelyContainer
+
     private val codecThread = HandlerThread("CampusVideoCodec", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
         start()
     }
@@ -52,9 +101,13 @@ class HardwareVideoDecoder(
 
     // Accessed strictly on codecHandler thread
     private var surface: Surface? = null
+    private var surfaceIsTexture: Boolean = false
     private var codec: MediaCodec? = null
     private var codecChoreographer: Choreographer? = null
     private var vsyncScheduled = false
+    private var vsyncWatchdogScheduled = false
+    private var zeroOutputWatchdogScheduled = false
+
     private var configuredMime: String? = null
     private var configuredWidth = 0
     private var configuredHeight = 0
@@ -62,23 +115,59 @@ class HardwareVideoDecoder(
     private var flushBeforeNextKeyframe = false
     private var queueOverflowed = false
     private var lastPtsUs = 0L
+
+    private var lastRendererHint: String = ""
+    private var surfaceFrameRateSkipped: Boolean = false
+    private var surfaceFaultDetectedOnCurrentSurface: Boolean = false
+    private var surfaceFaultFallbackEmitted: Boolean = false
+    private var everRegisteredConfirmedRenderSource: Boolean = false
+
     private val availableInputIndices = ArrayDeque<Int>()
     private val pendingPackets = ArrayDeque<CrPacket.Video>()
 
     private val vsyncCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNs: Long) {
             vsyncScheduled = false
+            cancelVsyncWatchdogLocked()
             val mc = codec
-            if (!alive.get() || mc == null || surface == null || !framePacer.pacingEnabled) {
+            if (!alive.get() || mc == null || surface == null || !framePacer.isEffectivelyPacing) {
                 return
             }
             framePacer.onVsync(frameTimeNs) { idx ->
                 releaseBufferNow(mc, idx, render = true)
             }
-            if (alive.get() && codec != null && surface != null && framePacer.pacingEnabled) {
+            if (alive.get() && codec != null && surface != null &&
+                framePacer.isEffectivelyPacing && framePacer.pendingCount > 0
+            ) {
                 ensureVsyncScheduled()
             }
         }
+    }
+
+    private val vsyncWatchdogRunnable = Runnable {
+        vsyncWatchdogScheduled = false
+        val mc = codec
+        if (!alive.get() || mc == null || surface == null || !framePacer.isEffectivelyPacing) {
+            return@Runnable
+        }
+        val stalled = framePacer.checkVsyncStall(
+            nowNs = System.nanoTime(),
+            onRender = { idx -> releaseBufferNow(mc, idx, render = true) },
+            onDrop = { idx -> releaseBufferNow(mc, idx, render = false) },
+        )
+        if (stalled) {
+            stopVsyncLocked()
+            attemptTracker.recordStall("vsync_stall_150ms_immediate_fallback", blacklistActiveAttempt = false)
+            emitDiagnosticsLocked()
+        } else if (framePacer.pendingCount > 0 && framePacer.isEffectivelyPacing) {
+            scheduleVsyncWatchdogLocked()
+        }
+    }
+
+    private val zeroOutputWatchdogRunnable = Runnable {
+        zeroOutputWatchdogScheduled = false
+        if (!alive.get() || codec == null) return@Runnable
+        evaluateZeroOutputWatchdogLocked()
     }
 
     val droppedFrames: Long
@@ -90,9 +179,58 @@ class HardwareVideoDecoder(
     val totalRenderedFrames: Long
         get() = totalRenderedCounter.get()
 
+    fun getDiagnosticsSnapshot(): DecoderDiagnostics = latestDiagnostics
+
     fun consumeDecodedFrames(): Int = decodedWindowCounter.getAndSet(0)
 
     fun consumeRenderedFrames(): Int = presentedWindowCounter.getAndSet(0)
+
+    /**
+     * Thread-safe compositor confirmation signal invoked from `TextureView.onSurfaceTextureUpdated`
+     * so Texture mode confirms actual rendered output even when `OnFrameRenderedListener` does not
+     * fire (e.g. software decoders inside Android containers).
+     */
+    fun notifySurfaceFrameDrawn() {
+        if (!alive.get()) return
+        codecHandler.post {
+            if (!alive.get() || codec == null) return@post
+            handleConfirmedRenderLocked()
+        }
+    }
+
+    fun setHarmonyCompatMode(enabled: Boolean) {
+        harmonyCompatMode = enabled
+        if (!alive.get()) return
+        codecHandler.post {
+            if (!alive.get()) return@post
+            val compatActive = isContainerOrCompat || attemptTracker.activeIsSoftware
+            val mc = codec
+            framePacer.setCompatMode(compatActive) { idx ->
+                if (mc != null) releaseBufferNow(mc, idx, render = false)
+            }
+            emitDiagnosticsLocked()
+        }
+    }
+
+    fun setPreferredDecoderProvider(provider: ((mime: String) -> PreferredDecoderHint?)?) {
+        preferredDecoderProvider = provider
+    }
+
+    fun setPersistedBlacklistedCodecs(codecs: Set<String>) {
+        persistedBlacklistedCodecs = codecs.toSet()
+    }
+
+    fun clearSessionBlacklist() {
+        if (!alive.get()) return
+        codecHandler.post {
+            if (!alive.get()) return@post
+            attemptTracker.clearSessionBlacklist()
+            codecListCache.clear()
+            surfaceFaultDetectedOnCurrentSurface = false
+            surfaceFaultFallbackEmitted = false
+            emitDiagnosticsLocked()
+        }
+    }
 
     fun setPacingMode(mode: PacingMode) {
         pacingMode = mode
@@ -119,7 +257,7 @@ class HardwareVideoDecoder(
                 if (mc != null) {
                     framePacer.trimToMaxDepth { idx -> releaseBufferNow(mc, idx, render = false) }
                 }
-                if (mc != null && surface != null) {
+                if (mc != null && surface != null && framePacer.pendingCount > 0) {
                     ensureVsyncScheduled()
                 }
             }
@@ -157,19 +295,29 @@ class HardwareVideoDecoder(
                 } else {
                     framePacer.clear {}
                 }
-            } else if (codec != null && surface != null) {
+            } else if (codec != null && surface != null && framePacer.pendingCount > 0) {
                 ensureVsyncScheduled()
             }
         }
     }
 
-    fun setSurface(newSurface: Surface?) {
+    fun setSurface(newSurface: Surface?, isTextureSurface: Boolean = false) {
         if (!alive.get()) return
         runOnCodecThreadSync {
-            if (surface === newSurface) return@runOnCodecThreadSync
+            if (surface === newSurface && surfaceIsTexture == isTextureSurface) return@runOnCodecThreadSync
             surface = newSurface
+            surfaceIsTexture = isTextureSurface
+            if (surfaceFaultDetectedOnCurrentSurface && newSurface != null) {
+                // Previous failures were caused by a faulty Surface (e.g. SurfaceView in container);
+                // allow the new Surface (e.g. TextureView) to retry cleanly.
+                attemptTracker.clearSessionBlacklist()
+            }
+            surfaceFaultDetectedOnCurrentSurface = false
+            surfaceFaultFallbackEmitted = false
+            attemptTracker.rendererFallbackEmittedForAttempt = false
+            lastRendererHint = ""
             releaseCodecOnly()
-            continuityGuard.markBroken()
+            continuityGuard.markBroken(countAsDiscontinuity = false)
             flushBeforeNextKeyframe = true
             if (newSurface != null && pendingPackets.isNotEmpty()) {
                 drainPendingInputs()
@@ -187,32 +335,116 @@ class HardwareVideoDecoder(
         }
     }
 
+    private fun notifyNetworkDiscontinuity() {
+        val cb = onNetworkDiscontinuity ?: onContinuityBreak
+        cb?.invoke()
+    }
+
+    private fun handleConfirmedRenderLocked() {
+        everRegisteredConfirmedRenderSource = true
+        totalConfirmedRenderedCounter.incrementAndGet()
+        if (attemptTracker.onConfirmedSurfaceRender()) {
+            cancelZeroOutputWatchdogLocked()
+            onDecoderSucceeded?.invoke(
+                attemptTracker.activeCodecName,
+                attemptTracker.activeTier,
+                configuredMime.orEmpty(),
+            )
+            emitDiagnosticsLocked()
+        }
+    }
+
     private fun releaseBufferNow(mc: MediaCodec, index: Int, render: Boolean) {
         try {
             mc.releaseOutputBuffer(index, render)
             if (render) {
+                // Keep presentedWindowCounter (HUD FPS) on release.
                 presentedWindowCounter.incrementAndGet()
                 totalRenderedCounter.incrementAndGet()
+                // Only confirm render from releaseOutputBuffer in the rare legacy fallback where
+                // OnFrameRenderedListener registration failed AND the surface is not TextureView.
+                if (attemptTracker.onReleasedToSurface()) {
+                    cancelZeroOutputWatchdogLocked()
+                    onDecoderSucceeded?.invoke(
+                        attemptTracker.activeCodecName,
+                        attemptTracker.activeTier,
+                        configuredMime.orEmpty(),
+                    )
+                    emitDiagnosticsLocked()
+                }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            attemptTracker.recordAttemptError(
+                nowMs = SystemClock.elapsedRealtime(),
+                errorSummary = "releaseOutputBuffer(render=$render): ${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim(),
+            )?.let { badKey ->
+                onCodecBlacklisted?.invoke(badKey.codecName, badKey.tier, attemptTracker.lastError)
+            }
         }
     }
 
     private fun ensureVsyncScheduled() {
-        if (vsyncScheduled || !alive.get() || codec == null || surface == null || !framePacer.pacingEnabled) {
+        if (!alive.get() || codec == null || surface == null || !framePacer.isEffectivelyPacing) {
+            return
+        }
+        if (vsyncScheduled) {
+            if (framePacer.pendingCount > 0) {
+                scheduleVsyncWatchdogLocked()
+            }
             return
         }
         val ch = try {
             codecChoreographer ?: Choreographer.getInstance().also { codecChoreographer = it }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
-        } ?: return
+        }
+        if (ch == null) {
+            val mc = codec
+            val newlyActivated = framePacer.forceImmediateFallback(
+                nowNs = System.nanoTime(),
+                onRender = { idx -> if (mc != null) releaseBufferNow(mc, idx, render = true) },
+                onDrop = { idx -> if (mc != null) releaseBufferNow(mc, idx, render = false) },
+            )
+            if (newlyActivated) {
+                attemptTracker.recordStall("choreographer_unavailable_immediate_fallback", blacklistActiveAttempt = false)
+                emitDiagnosticsLocked()
+            }
+            return
+        }
         vsyncScheduled = true
         ch.postFrameCallback(vsyncCallback)
+        if (framePacer.pendingCount > 0) {
+            scheduleVsyncWatchdogLocked()
+        }
+    }
+
+    private fun scheduleVsyncWatchdogLocked() {
+        if (vsyncWatchdogScheduled || !alive.get()) return
+        vsyncWatchdogScheduled = true
+        codecHandler.postDelayed(vsyncWatchdogRunnable, VSYNC_WATCHDOG_DELAY_MS)
+    }
+
+    private fun cancelVsyncWatchdogLocked() {
+        if (!vsyncWatchdogScheduled) return
+        vsyncWatchdogScheduled = false
+        codecHandler.removeCallbacks(vsyncWatchdogRunnable)
+    }
+
+    private fun scheduleZeroOutputWatchdogLocked(delayMs: Long) {
+        if (zeroOutputWatchdogScheduled || !alive.get()) return
+        zeroOutputWatchdogScheduled = true
+        codecHandler.postDelayed(zeroOutputWatchdogRunnable, delayMs)
+    }
+
+    private fun cancelZeroOutputWatchdogLocked() {
+        if (!zeroOutputWatchdogScheduled) return
+        zeroOutputWatchdogScheduled = false
+        codecHandler.removeCallbacks(zeroOutputWatchdogRunnable)
     }
 
     private fun stopVsyncLocked() {
         vsyncScheduled = false
+        cancelVsyncWatchdogLocked()
         try {
             codecChoreographer?.removeFrameCallback(vsyncCallback)
         } catch (_: Exception) {
@@ -247,8 +479,12 @@ class HardwareVideoDecoder(
         if (pendingPackets.size >= MAX_PENDING_PACKETS) {
             pendingPackets.clear()
             queueOverflowed = true
-            markBreakAndFlush()
-            onNeedIdr()
+            if (codec != null) {
+                handleCodecErrorLocked("pending_queue_overflow(size=$MAX_PENDING_PACKETS)", requestIdr = true)
+            } else {
+                continuityGuard.markBroken(countAsDiscontinuity = false)
+                onNeedIdr()
+            }
             return
         }
 
@@ -269,21 +505,29 @@ class HardwareVideoDecoder(
             val fps = pkt.fps.coerceIn(30, 120)
             currentCodec = pkt.codec
 
+            val streamSignature = "$mime:${w}x${h}"
+            if (attemptTracker.onStreamSignature(streamSignature)) {
+                csdCache.clear()
+            }
+
             val needsConfigure =
                 codec == null || mime != configuredMime || w != configuredWidth || h != configuredHeight
 
             if (needsConfigure) {
                 if (!pkt.isKeyframe) {
                     pendingPackets.removeFirst()
-                    if (continuityGuard.accept(pkt.seq, false) == ContinuityDecision.DROP_NEED_IDR) {
-                        onContinuityBreak?.invoke()
+                    // Waiting for keyframe while unconfigured is NOT a network discontinuity.
+                    val acceptResult = continuityGuard.accept(pkt.seq, false)
+                    if (acceptResult.newDiscontinuity) {
+                        notifyNetworkDiscontinuity()
                     }
                     onNeedIdr()
                     continue
                 }
-                if (!configureCodecAsync(mime, w, h, fps, targetSurface, pkt.payload, isHevc)) {
+                val preparedKeyframe = csdCache.ensureKeyframeHasCsd(pkt.payload, isHevc)
+                if (!configureCodecAsync(mime, w, h, fps, targetSurface, preparedKeyframe, isHevc)) {
                     pendingPackets.removeFirst()
-                    markBreakAndFlush()
+                    flushDecoderForKeyframeWait()
                     onNeedIdr()
                     continue
                 }
@@ -292,13 +536,14 @@ class HardwareVideoDecoder(
             } else if (flushBeforeNextKeyframe) {
                 if (!pkt.isKeyframe) {
                     pendingPackets.removeFirst()
-                    continuityGuard.markBroken()
+                    continuityGuard.markBroken(countAsDiscontinuity = false)
                     onNeedIdr()
                     continue
                 }
-                if (!flushAndRestartCodec(mime, w, h, fps, targetSurface, pkt.payload, isHevc)) {
+                val preparedKeyframe = csdCache.ensureKeyframeHasCsd(pkt.payload, isHevc)
+                if (!flushAndRestartCodec(mime, w, h, fps, targetSurface, preparedKeyframe, isHevc)) {
                     pendingPackets.removeFirst()
-                    markBreakAndFlush()
+                    flushDecoderForKeyframeWait()
                     onNeedIdr()
                     continue
                 }
@@ -308,9 +553,12 @@ class HardwareVideoDecoder(
             if (availableInputIndices.isEmpty()) return
 
             val nextPkt = pendingPackets.removeFirst()
-            val decision = continuityGuard.accept(nextPkt.seq, nextPkt.isKeyframe)
-            if (decision == ContinuityDecision.DROP_NEED_IDR) {
-                markBreakAndFlush()
+            val acceptResult = continuityGuard.accept(nextPkt.seq, nextPkt.isKeyframe)
+            if (acceptResult.decision == ContinuityDecision.DROP_NEED_IDR) {
+                flushDecoderForKeyframeWait()
+                if (acceptResult.newDiscontinuity) {
+                    notifyNetworkDiscontinuity()
+                }
                 onNeedIdr()
                 continue
             }
@@ -322,35 +570,48 @@ class HardwareVideoDecoder(
                 applySurfaceFrameRate(targetSurface, nextPkt.fps)
             }
 
+            val payloadToQueue = if (nextPkt.isKeyframe) {
+                csdCache.ensureKeyframeHasCsd(nextPkt.payload, isHevc)
+            } else {
+                nextPkt.payload
+            }
+
             val inIdx = availableInputIndices.removeFirst()
             try {
                 val buf = mc.getInputBuffer(inIdx)
-                if (buf == null || buf.capacity() < nextPkt.payload.size) {
+                if (buf == null || buf.capacity() < payloadToQueue.size) {
                     try { mc.queueInputBuffer(inIdx, 0, 0, 0L, 0) } catch (_: Exception) {}
-                    markBreakAndFlush()
-                    onNeedIdr()
+                    handleCodecErrorLocked(
+                        errorSummary = "input_buffer_too_small(${buf?.capacity() ?: 0}<${payloadToQueue.size})",
+                        requestIdr = true,
+                    )
                     continue
                 }
                 buf.clear()
-                buf.put(nextPkt.payload)
+                buf.put(payloadToQueue)
                 val flags = if (nextPkt.isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                 val rawPtsUs = if (nextPkt.tCapUs > 0L) nextPkt.tCapUs else (System.nanoTime() / 1000L)
                 val ptsUs = maxOf(lastPtsUs + 1L, rawPtsUs)
                 lastPtsUs = ptsUs
-                mc.queueInputBuffer(inIdx, 0, nextPkt.payload.size, ptsUs, flags)
-            } catch (_: Exception) {
-                releaseCodecOnly()
-                continuityGuard.markBroken()
-                flushBeforeNextKeyframe = true
-                onContinuityBreak?.invoke()
-                onNeedIdr()
+                mc.queueInputBuffer(inIdx, 0, payloadToQueue.size, ptsUs, flags)
+
+                attemptTracker.onPacketQueued()
+                if (attemptTracker.attemptQueuedPackets >= DecoderWatchdogPolicy.WATCHDOG_MIN_QUEUED_PACKETS &&
+                    (attemptTracker.attemptDecodedFrames == 0L || attemptTracker.effectiveAttemptRenderedFrames == 0L)
+                ) {
+                    evaluateZeroOutputWatchdogLocked()
+                }
+            } catch (e: Exception) {
+                handleCodecErrorLocked(
+                    errorSummary = "queueInputBuffer: ${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim(),
+                    requestIdr = true,
+                )
             }
         }
     }
 
-    private fun markBreakAndFlush() {
-        val wasWaiting = continuityGuard.waitingForKeyframe
-        continuityGuard.markBroken()
+    private fun flushDecoderForKeyframeWait() {
+        continuityGuard.markBroken(countAsDiscontinuity = false)
         flushBeforeNextKeyframe = true
         val mc = codec
         if (mc != null) {
@@ -359,13 +620,12 @@ class HardwareVideoDecoder(
             try {
                 mc.flush()
                 mc.start()
-                if (framePacer.pacingEnabled) ensureVsyncScheduled()
-            } catch (_: Exception) {
-                releaseCodecOnly()
+            } catch (e: Exception) {
+                handleCodecErrorLocked(
+                    errorSummary = "flush: ${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim(),
+                    requestIdr = false,
+                )
             }
-        }
-        if (!wasWaiting) {
-            onContinuityBreak?.invoke()
         }
     }
 
@@ -384,48 +644,133 @@ class HardwareVideoDecoder(
         return try {
             mc.flush()
             mc.start()
-            if (framePacer.pacingEnabled) ensureVsyncScheduled()
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            handleCodecErrorLocked(
+                errorSummary = "flushAndRestart: ${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim(),
+                requestIdr = false,
+            )
             configureCodecAsync(mime, width, height, fps, targetSurface, keyframePayload, isHevc)
         }
     }
 
-    private fun buildDecoderFormat(
+    private fun handleCodecErrorLocked(errorSummary: String, requestIdr: Boolean = true) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val blacklistedKey = attemptTracker.recordAttemptError(nowMs, errorSummary)
+        if (blacklistedKey != null) {
+            onCodecBlacklisted?.invoke(blacklistedKey.codecName, blacklistedKey.tier, errorSummary)
+        }
+
+        releaseCodecOnly()
+        continuityGuard.markBroken(countAsDiscontinuity = false)
+        flushBeforeNextKeyframe = true
+        emitDiagnosticsLocked()
+        if (requestIdr) {
+            onNeedIdr()
+        }
+    }
+
+    private fun evaluateZeroOutputWatchdogLocked() {
+        val mc = codec ?: return
+        if (!attemptTracker.hasActiveAttempt) return
+
+        val nowMs = SystemClock.elapsedRealtime()
+        val elapsedMs = (nowMs - attemptTracker.attemptStartedMs).coerceAtLeast(0L)
+        when (attemptTracker.evaluateWatchdog(nowMs)) {
+            WatchdogAction.NONE -> {
+                val nextDelay = attemptTracker.nextWatchdogDelayMs(nowMs)
+                if (nextDelay != null) {
+                    scheduleZeroOutputWatchdogLocked(nextDelay)
+                }
+            }
+            WatchdogAction.HEALTHY -> {
+                cancelZeroOutputWatchdogLocked()
+            }
+            WatchdogAction.ESCALATE_CODEC -> {
+                val reason = "zero_decode(${attemptTracker.activeCodecName}/${attemptTracker.activeTier.wireName}," +
+                    "pkts=${attemptTracker.attemptQueuedPackets},${elapsedMs}ms)"
+                val badKey = attemptTracker.recordStall(reason, blacklistActiveAttempt = true)
+                if (badKey != null) {
+                    onCodecBlacklisted?.invoke(badKey.codecName, badKey.tier, reason)
+                }
+                releaseCodecOnly()
+                continuityGuard.markBroken(countAsDiscontinuity = false)
+                flushBeforeNextKeyframe = true
+                emitDiagnosticsLocked()
+                onNeedIdr()
+            }
+            WatchdogAction.SUGGEST_RENDERER_FALLBACK -> {
+                // Drain any still-queued buffers immediately (does NOT count as confirmed render).
+                if (framePacer.isEffectivelyPacing && framePacer.pendingCount > 0) {
+                    framePacer.forceImmediateFallback(
+                        nowNs = System.nanoTime(),
+                        onRender = { idx -> releaseBufferNow(mc, idx, render = true) },
+                        onDrop = { idx -> releaseBufferNow(mc, idx, render = false) },
+                    )
+                    stopVsyncLocked()
+                }
+                val reason = "zero_render(${attemptTracker.activeCodecName}/${attemptTracker.activeTier.wireName}," +
+                    "dec=${attemptTracker.attemptDecodedFrames},ren=${attemptTracker.effectiveAttemptRenderedFrames})"
+                attemptTracker.recordStall(reason, blacklistActiveAttempt = false)
+                lastRendererHint = "zero_render"
+                emitDiagnosticsLocked()
+                if (!attemptTracker.rendererFallbackEmittedForAttempt) {
+                    attemptTracker.rendererFallbackEmittedForAttempt = true
+                    onRendererFallbackSuggested?.invoke("zero_render")
+                }
+            }
+        }
+    }
+
+    private fun buildFormatForPlanEntry(
+        entry: DecoderPlanEntry,
         mime: String,
         width: Int,
         height: Int,
         fps: Int,
         keyframePayload: ByteArray,
         isHevc: Boolean,
-        aggressiveLowLatency: Boolean,
     ): MediaFormat {
         val format = MediaFormat.createVideoFormat(mime, width, height)
-        format.setInteger(MediaFormat.KEY_PRIORITY, 0)
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-        format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, 4 * 1024 * 1024))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        VideoCodecSelector.computeMaxInputSize(entry.tier, width, height, keyframePayload.size)?.let { maxIn ->
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxIn)
         }
-        if (aggressiveLowLatency) {
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, maxOf(fps * 2, 120))
-            // Qualcomm / MediaTek / HiSilicon / generic SoC zero-reorder decode hints
-            format.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
-            format.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
-            format.setInteger("vendor.low-latency.enable", 1)
-            format.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
+        if (entry.tier == DecoderLadderTier.HW_LL) {
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            if (entry.usePlatformLowLatencyKey && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+            }
+            for ((key, value) in entry.vendorLowLatencyKeys) {
+                format.setInteger(key, value)
+            }
         }
-        val (csd0, csd1) = VideoStreamHelper.extractCsdBuffers(keyframePayload, isHevc)
-        if (csd0 != null) {
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
-        }
-        if (csd1 != null) {
-            format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
+
+        if (!entry.tier.usesInlineCsd) {
+            val extracted = VideoStreamHelper.extractCsdBuffers(keyframePayload, isHevc)
+            val cached = csdCache.getCachedCsdBuffers(isHevc)
+            val csd0 = extracted.first ?: cached.first
+            val csd1 = extracted.second ?: cached.second
+            if (csd0 != null) {
+                format.setByteBuffer("csd-0", ByteBuffer.wrap(csd0))
+            }
+            if (csd1 != null) {
+                format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1))
+            }
         }
         return format
     }
 
+    private fun isLikelySurfaceConfigureFault(t: Throwable, targetSurface: Surface): Boolean {
+        if (!targetSurface.isValid) return true
+        val msg = t.message.orEmpty().lowercase()
+        return msg.contains("surface") ||
+            msg.contains("nativewindow") ||
+            msg.contains("bufferqueue") ||
+            (msg.contains("connect") && msg.contains("window"))
+    }
+
     private fun configureSingleAttempt(
+        entry: DecoderPlanEntry,
         mime: String,
         width: Int,
         height: Int,
@@ -433,19 +778,18 @@ class HardwareVideoDecoder(
         targetSurface: Surface,
         keyframePayload: ByteArray,
         isHevc: Boolean,
-        aggressiveLowLatency: Boolean,
     ): Boolean {
         var mc: MediaCodec? = null
         return try {
-            mc = MediaCodec.createDecoderByType(mime)
-            val format = buildDecoderFormat(
+            mc = MediaCodec.createByCodecName(entry.candidate.name)
+            val format = buildFormatForPlanEntry(
+                entry = entry,
                 mime = mime,
                 width = width,
                 height = height,
                 fps = fps,
                 keyframePayload = keyframePayload,
                 isHevc = isHevc,
-                aggressiveLowLatency = aggressiveLowLatency,
             )
             mc.setCallback(
                 object : MediaCodec.Callback() {
@@ -462,25 +806,30 @@ class HardwareVideoDecoder(
                     ) {
                         if (!alive.get() || cbCodec !== codec) return
                         decodedWindowCounter.incrementAndGet()
+                        totalDecodedCounter.incrementAndGet()
+                        attemptTracker.onFrameDecoded()
                         framePacer.targetFps = configuredFps.coerceIn(30, 120)
+                        val wasFallback = framePacer.vsyncStallFallbackActive
                         framePacer.onDecodedBuffer(
                             index = index,
                             nowNs = System.nanoTime(),
                             onRender = { idx -> releaseBufferNow(cbCodec, idx, render = true) },
                             onDrop = { idx -> releaseBufferNow(cbCodec, idx, render = false) },
                         )
-                        if (framePacer.pacingEnabled) {
+                        if (!wasFallback && framePacer.vsyncStallFallbackActive) {
+                            stopVsyncLocked()
+                            attemptTracker.recordStall("vsync_stall_150ms_immediate_fallback", blacklistActiveAttempt = false)
+                            emitDiagnosticsLocked()
+                        } else if (framePacer.isEffectivelyPacing) {
                             ensureVsyncScheduled()
                         }
                     }
 
                     override fun onError(cbCodec: MediaCodec, e: MediaCodec.CodecException) {
                         if (!alive.get() || cbCodec !== codec) return
-                        releaseCodecOnly()
-                        continuityGuard.markBroken()
-                        flushBeforeNextKeyframe = true
-                        onContinuityBreak?.invoke()
-                        onNeedIdr()
+                        val detail = "onError(${entry.candidate.name}/${entry.tier.wireName}): " +
+                            "code=${e.errorCode} ${e.message.orEmpty()}".trim()
+                        handleCodecErrorLocked(detail, requestIdr = true)
                     }
 
                     override fun onOutputFormatChanged(cbCodec: MediaCodec, formatOut: MediaFormat) {
@@ -492,6 +841,7 @@ class HardwareVideoDecoder(
                                 configuredWidth = cw
                                 configuredHeight = ch
                                 onVideoSizeChanged(cw, ch)
+                                emitDiagnosticsLocked()
                             }
                         } catch (_: Exception) {
                         }
@@ -500,39 +850,70 @@ class HardwareVideoDecoder(
                 codecHandler,
             )
             mc.configure(format, targetSurface, null, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && onFrameRendered != null) {
+
+            var frameRenderedListenerRegistered = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 try {
                     mc.setOnFrameRenderedListener(
                         { cbCodec, _, nanoTime ->
                             if (!alive.get() || cbCodec !== codec) return@setOnFrameRenderedListener
+                            handleConfirmedRenderLocked()
                             val tsNs = if (nanoTime > 0L) nanoTime else System.nanoTime()
-                            onFrameRendered.invoke(tsNs)
+                            onFrameRendered?.invoke(tsNs)
                         },
                         codecHandler,
                     )
+                    frameRenderedListenerRegistered = true
                 } catch (_: Throwable) {
+                    frameRenderedListenerRegistered = false
                 }
             }
+
             applySurfaceFrameRate(targetSurface, fps)
             codec = mc
             configuredMime = mime
             configuredWidth = width
             configuredHeight = height
             configuredFps = fps
+
             framePacer.targetFps = fps
+            framePacer.setCompatMode(entry.candidate.isSoftware || isContainerOrCompat)
             lastPtsUs = 0L
             mc.start()
-            if (framePacer.pacingEnabled) {
-                ensureVsyncScheduled()
+
+            if (frameRenderedListenerRegistered || surfaceIsTexture) {
+                everRegisteredConfirmedRenderSource = true
             }
+            // Arm the zero-output watchdog immediately at mc.start() so even a dead codec that
+            // never yields input buffers escalates within 4.0s.
+            attemptTracker.onAttemptStarted(
+                codecName = entry.candidate.name,
+                tier = entry.tier,
+                isSoftware = entry.candidate.isSoftware,
+                mime = mime,
+                startedAtMs = SystemClock.elapsedRealtime(),
+                frameRenderedListenerRegistered = frameRenderedListenerRegistered,
+                surfaceIsTexture = surfaceIsTexture,
+            )
+            scheduleZeroOutputWatchdogLocked(DecoderWatchdogPolicy.WATCHDOG_MIN_ELAPSED_MS)
+
             onVideoSizeChanged(width, height)
+            emitDiagnosticsLocked()
             true
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
             if (codec === mc) {
                 codec = null
             }
             try { mc?.stop() } catch (_: Exception) {}
             try { mc?.release() } catch (_: Exception) {}
+
+            attemptTracker.recordConfigureFailure(
+                attemptKey = entry.attemptKey,
+                errorSummary = "cfg(${entry.candidate.name}/${entry.tier.wireName}): ${t.javaClass.simpleName}: ${t.message.orEmpty()}".trim(),
+            )
+            if (isLikelySurfaceConfigureFault(t, targetSurface)) {
+                surfaceFaultDetectedOnCurrentSurface = true
+            }
             false
         }
     }
@@ -547,14 +928,60 @@ class HardwareVideoDecoder(
         isHevc: Boolean,
     ): Boolean {
         releaseCodecOnly()
-        if (configureSingleAttempt(mime, width, height, fps, targetSurface, keyframePayload, isHevc, true)) {
-            return true
+        csdCache.updateFromAnnexB(keyframePayload, isHevc)
+
+        val candidates = VideoCodecSelector.enumerateSystemCodecs(mime, width, height, fps, cache = codecListCache)
+        val preferred = try {
+            preferredDecoderProvider?.invoke(mime)
+        } catch (_: Throwable) {
+            null
         }
-        return configureSingleAttempt(mime, width, height, fps, targetSurface, keyframePayload, isHevc, false)
+        val plan = VideoCodecSelector.buildLadderPlan(
+            candidates = candidates,
+            mime = mime,
+            blacklistedCodecs = persistedBlacklistedCodecs,
+            blacklistedAttempts = attemptTracker.sessionBlacklistedAttempts,
+            preferredHint = preferred,
+            skipLowLatency = isContainerOrCompat,
+        )
+
+        for (entry in plan) {
+            if (configureSingleAttempt(entry, mime, width, height, fps, targetSurface, keyframePayload, isHevc)) {
+                return true
+            }
+        }
+
+        // All plan entries exhausted (or no candidate supports this mime/size).
+        attemptTracker.onAttemptCleared()
+        if (plan.isEmpty() && attemptTracker.lastError.isBlank()) {
+            attemptTracker.lastError = "no_supported_decoder($mime,${width}x${height}@${fps})"
+        }
+
+        if (surfaceFaultDetectedOnCurrentSurface && !surfaceFaultFallbackEmitted) {
+            surfaceFaultFallbackEmitted = true
+            lastRendererHint = "surface_configure_fault"
+            emitDiagnosticsLocked()
+            onRendererFallbackSuggested?.invoke("surface_configure_fault")
+            return false
+        }
+
+        val exhaustionKey = "$mime:${width}x${height}"
+        val unsupportedReason = DecoderWatchdogPolicy.classifyExhaustionReason(isHevc, width, height)
+        if (unsupportedReason != null && attemptTracker.lastUnsupportedEmissionKey != exhaustionKey) {
+            attemptTracker.lastUnsupportedEmissionKey = exhaustionKey
+            onCodecUnsupported?.invoke(unsupportedReason)
+        }
+        emitDiagnosticsLocked()
+        return false
     }
 
     private fun applySurfaceFrameRate(targetSurface: Surface, fps: Int) {
         if (!targetSurface.isValid) return
+        if (isContainerOrCompat) {
+            surfaceFrameRateSkipped = true
+            return
+        }
+        surfaceFrameRateSkipped = false
         val rate = fps.toFloat().coerceIn(30f, 120f)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
@@ -578,14 +1005,50 @@ class HardwareVideoDecoder(
         }
     }
 
+    private fun emitDiagnosticsLocked() {
+        val reportedRendered = if (attemptTracker.hasConfirmedRenderSource || everRegisteredConfirmedRenderSource) {
+            totalConfirmedRenderedCounter.get()
+        } else {
+            totalRenderedCounter.get()
+        }
+        val activeTierName = if (codec != null) attemptTracker.activeTier.wireName else DecoderLadderTier.NONE.wireName
+        val activeCodec = if (codec != null) attemptTracker.activeCodecName else ""
+        val activeSw = if (codec != null) attemptTracker.activeIsSoftware else false
+
+        val snap = DecoderDiagnostics(
+            tier = activeTierName,
+            codecName = activeCodec,
+            isSoftware = activeSw,
+            width = configuredWidth,
+            height = configuredHeight,
+            decodedFrames = totalDecodedCounter.get(),
+            renderedFrames = reportedRendered,
+            decoderErrors = attemptTracker.totalDecoderErrors,
+            stalls = attemptTracker.totalStalls,
+            lastError = attemptTracker.lastError,
+            mime = configuredMime.orEmpty(),
+            fps = configuredFps,
+            containerMode = isContainerOrCompat,
+            vsyncFallbackImmediate = framePacer.vsyncStallFallbackActive,
+            surfaceFrameRateSkipped = surfaceFrameRateSkipped,
+            blacklistedCount = attemptTracker.sessionBlacklistedAttempts.size + persistedBlacklistedCodecs.size,
+            rendererHint = lastRendererHint,
+            timestampMs = System.currentTimeMillis(),
+        )
+        latestDiagnostics = snap
+        onDecoderDiagnostics?.invoke(snap)
+    }
+
     private fun releaseCodecOnly() {
         val mc = codec
+        cancelZeroOutputWatchdogLocked()
         clearPacedBuffers(mc)
         codec = null
         configuredMime = null
         configuredWidth = 0
         configuredHeight = 0
         configuredFps = 0
+        attemptTracker.onAttemptCleared()
         availableInputIndices.clear()
         try { mc?.stop() } catch (_: Exception) {}
         try { mc?.release() } catch (_: Exception) {}
@@ -619,6 +1082,8 @@ class HardwareVideoDecoder(
             surface = null
             pendingPackets.clear()
             continuityGuard.reset()
+            csdCache.clear()
+            codecListCache.clear()
             releaseCodecOnly()
         }
         codecThread.quitSafely()
@@ -626,5 +1091,6 @@ class HardwareVideoDecoder(
 
     companion object {
         private const val MAX_PENDING_PACKETS = 32
+        private const val VSYNC_WATCHDOG_DELAY_MS = 150L
     }
 }

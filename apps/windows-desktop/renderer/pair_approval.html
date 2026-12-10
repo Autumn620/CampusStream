@@ -219,6 +219,8 @@
         const s = String(t || '').toLowerCase();
         if (s === 'win' || s === 'windows') return 'Windows 桌面端';
         if (s === 'android') return 'Android 客户端';
+        if (s === 'harmony' || s === 'harmonyos') return '鸿蒙平板 · 华为浏览器';
+        if (s === 'mobile') return '手机浏览器';
         if (s === 'web' || s === 'browser') return '浏览器端';
         return t || '未知设备';
       }

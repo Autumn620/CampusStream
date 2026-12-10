@@ -204,6 +204,15 @@ describe('tls_ca', () => {
     assert.ok(guide.windows.some((s) => s.includes('certutil')));
     assert.ok(guide.android.length >= 2);
     assert.ok(guide.ios.some((s) => s.includes('Certificate Trust Settings')));
+    assert.ok(Array.isArray(guide.harmonyos) && guide.harmonyos.length >= 3);
+    assert.ok(guide.harmonyos.some((s) => s.includes('HarmonyOS 5/6')));
+    assert.ok(
+      guide.harmonyos.some((s) =>
+        s.includes('设置 -> 安全与隐私 -> 更多安全设置 -> 加密和凭据 -> 安装证书 -> CA 证书')
+      )
+    );
+    assert.ok(guide.harmonyos.some((s) => s.includes('/ca.crt')));
+    assert.ok(guide.harmonyos.some((s) => /锁屏密码|PIN/i.test(s)));
   });
 
   it('defaults Root CA to 365 days with critical private nameConstraints and supports rotateCa', () => {

@@ -678,7 +678,7 @@ export const tests = [
       const baseline = ctx.env.checkWorkspaceBaseline(ctx.workspaceRoot);
       ctx.assert.equal(baseline.ok, true, `Repository baseline violated: ${JSON.stringify(baseline)}`);
 
-      const scanDirs = ['scripts', 'network', 'host-agent', 'transport', 'benchmarks', 'client-shared', 'client-win', 'client-mobile', 'super-screen'];
+      const scanDirs = ['scripts', 'network', 'host-agent', 'transport', 'benchmarks', 'client-shared', 'client-win', 'client-mobile', 'client-harmony', 'super-screen'];
       const scanFiles = [];
       for (const dirRel of scanDirs) {
         const dirAbs = path.join(ctx.workspaceRoot, dirRel);

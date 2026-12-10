@@ -21,7 +21,7 @@ wheels = [
 
 [[package]]
 name = "campus-remote-desktop"
-version = "1.8.0"
+version = "1.8.1"
 source = { virtual = "." }
 dependencies = [
     { name = "av" },

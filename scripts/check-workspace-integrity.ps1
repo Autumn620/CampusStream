@@ -62,6 +62,7 @@ $requiredDirs = @(
     'host-agent',
     'client-win',
     'client-mobile',
+    'client-harmony',
     'apps/windows-desktop',
     'apps/android-client'
 )
@@ -84,6 +85,7 @@ $allowedTopLevelEntries = @(
     'THIRD_PARTY_NOTICES.md',
     'apps',
     'benchmarks',
+    'client-harmony',
     'client-mobile',
     'client-shared',
     'client-win',

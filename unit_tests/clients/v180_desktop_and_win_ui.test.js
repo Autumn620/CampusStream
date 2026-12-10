@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import WebSocket from 'ws';
 
 import { createHostDaemon } from '../../transport/host_daemon.js';
@@ -81,21 +82,50 @@ describe('v1.8.0 desktop config_store, packaging & UI layout invariants', () => 
     assert.ok(winAppLines <= 600, `win_app.js must be <= 600 lines (got ${winAppLines})`);
 
     const desktopPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'apps', 'windows-desktop', 'package.json'), 'utf8'));
-    assert.equal(desktopPkg.version, '1.8.0');
+    assert.equal(desktopPkg.version, '1.8.1');
     assert.ok(
       desktopPkg.build.files.includes('*.cjs') || desktopPkg.build.files.includes('config_store.cjs'),
       'apps/windows-desktop/package.json files array must bundle refactored .cjs files'
     );
     assert.ok(desktopPkg.build.files.includes('renderer/**/*'));
 
+    const extraResources = desktopPkg.build.extraResources || [];
+    assert.ok(
+      extraResources.some(
+        (r) => r.from === '../../client-harmony' && r.to === 'core/client-harmony'
+      ),
+      'apps/windows-desktop/package.json extraResources must include client-harmony -> core/client-harmony'
+    );
+    assert.ok(
+      extraResources.some(
+        (r) => r.from === '../../client-mobile' && r.to === 'core/client-mobile'
+      ),
+      'apps/windows-desktop/package.json extraResources must include client-mobile -> core/client-mobile'
+    );
+
     const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'windows-desktop', 'renderer', 'index.html'), 'utf8');
+    const appJs = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'windows-desktop', 'renderer', 'app.js'), 'utf8');
     const pairHtml = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'windows-desktop', 'renderer', 'pair_approval.html'), 'utf8');
     const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'windows-desktop', 'renderer', 'styles.css'), 'utf8');
     assert.match(indexHtml, /data-tab="home"/);
     assert.match(indexHtml, /data-tab="connect"/);
     assert.match(indexHtml, /data-tab="settings"/);
     assert.match(indexHtml, /width="18" height="18"/);
+    assert.match(indexHtml, /华为鸿蒙平板浏览器直连地址/);
+    assert.match(indexHtml, /id="host-harmony-url"/);
+    assert.match(indexHtml, /id="btn-copy-harmony-url"/);
+    assert.match(indexHtml, /\/harmony\//);
+    assert.match(appJs, /host-harmony-url/);
+    assert.match(appJs, /btn-copy-harmony-url/);
+    assert.match(appJs, /\/harmony\//);
     assert.match(pairHtml, /pairApprovalRespond|respondPairApproval/);
+    const formatFnMatch = pairHtml.match(/function formatPlatform\(t\)\s*\{[\s\S]*?\n\s*\}/);
+    assert.ok(formatFnMatch, 'pair_approval.html must define formatPlatform(t)');
+    const formatPlatform = vm.runInNewContext(`(${formatFnMatch[0]})`);
+    assert.equal(formatPlatform('harmony'), '鸿蒙平板 · 华为浏览器');
+    assert.equal(formatPlatform('mobile'), '手机浏览器');
+    assert.equal(formatPlatform('win'), 'Windows 桌面端');
+    assert.equal(formatPlatform('android'), 'Android 客户端');
     assert.match(stylesCss, /@media\s*\(max-width:\s*960px\)/);
   });
 });

@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>CampusStream · 鸿蒙平板端</title>
+  <link rel="manifest" href="/harmony/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/harmony/icon.svg" />
+  <link rel="stylesheet" href="/harmony/styles.css" />
+</head>
+<body>
+  <div id="harmony-app" class="hm-app" data-testid="harmony-app">
+    <!-- Remote Video Stage -->
+    <main id="harmony-stage" class="hm-stage" data-testid="harmony-stage">
+      <div id="media-transform-wrap" class="hm-media-wrap" data-testid="media-transform-wrap">
+        <canvas id="remote-canvas" class="hm-media" tabindex="0" data-testid="remote-canvas"></canvas>
+        <video id="remote-video" class="hm-media" muted autoplay playsinline data-testid="remote-video" style="display:none;"></video>
+      </div>
+
+      <div id="touch-ripple" class="hm-ripple" hidden data-testid="touch-ripple"></div>
+
+      <div id="drop-overlay" class="hm-drop-overlay" hidden data-testid="drop-overlay">
+        <div class="hm-drop-card">
+          <div class="hm-drop-title">松手发送文件至被控电脑</div>
+          <div class="hm-drop-sub">将通过校园内网 HTTPS 加密上传到电脑下载目录</div>
+        </div>
+      </div>
+
+      <!-- Hidden 16px textarea for HarmonyOS local IME composition -->
+      <textarea
+        id="harmony-ime-input"
+        class="hm-ime-input"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
+        spellcheck="false"
+        aria-label="本地输入法桥接"
+        data-testid="harmony-ime-input"
+      ></textarea>
+    </main>
+
+    <!-- Auto-hide Floating Top Pill Dock -->
+    <div id="dock-hotzone" class="hm-dock-hotzone" data-testid="dock-hotzone"></div>
+    <button
+      type="button"
+      id="dock-reveal-btn"
+      class="hm-dock-reveal"
+      hidden
+      aria-label="展开控制栏"
+      data-testid="harmony-dock-reveal"
+    >
+      <span class="hm-reveal-bar"></span>
+    </button>
+
+    <header id="harmony-dock" class="hm-dock" data-testid="harmony-dock" data-collapsed="false">
+      <div class="hm-dock-group hm-dock-telemetry">
+        <span class="hm-tier-badge" data-tier="1" data-testid="dock-tier-badge">HW</span>
+        <span class="hm-dock-stats" data-testid="dock-stats">等待画面 · -- fps · -- ms</span>
+        <span class="hm-dock-ime-pill" hidden data-testid="ime-composing-pill"></span>
+      </div>
+      <div class="hm-dock-group hm-dock-actions">
+        <button type="button" class="hm-pill-btn" data-testid="btn-ime-mode" title="切换键盘直通 / 鸿蒙本地输入法">直通键鼠</button>
+        <button type="button" class="hm-pill-btn" data-testid="btn-pointer-lock" title="快捷键 Ctrl+Alt+Shift+P">锁定指针</button>
+        <button type="button" class="hm-pill-btn" data-testid="btn-audio-toggle">启用声音</button>
+        <button type="button" class="hm-pill-btn" data-testid="btn-hud-toggle">诊断 HUD</button>
+        <button type="button" class="hm-pill-btn" data-testid="btn-fullscreen">全屏</button>
+        <button type="button" class="hm-pill-btn hm-pill-primary" data-testid="btn-drawer-toggle" title="快捷键 Ctrl+Alt+Shift+K">控制面板</button>
+      </div>
+    </header>
+
+    <!-- Host Status / Disconnect Reason Banner -->
+    <div id="status-banner" class="hm-banner" hidden data-testid="harmony-status-banner" data-tone="info">
+      <span class="hm-banner-text" data-testid="status-banner-text"></span>
+      <button type="button" class="hm-banner-close" data-testid="btn-banner-dismiss" aria-label="关闭提示">✕</button>
+    </div>
+
+    <!-- Live Decoder Diagnostic HUD -->
+    <aside id="diag-hud" class="hm-diag-hud" hidden data-testid="harmony-diag-hud">
+      <div class="hm-diag-head">
+        <div class="hm-diag-title">
+          <span class="hm-tier-badge" data-tier="1" data-testid="hud-tier-badge">HW</span>
+          <strong data-testid="hud-tier-label">Tier 1 · WebCodecs 硬件解码</strong>
+        </div>
+        <button type="button" class="hm-icon-btn" data-testid="btn-hud-close" aria-label="隐藏诊断 HUD">✕</button>
+      </div>
+      <div class="hm-diag-grid">
+        <div class="hm-diag-metric">
+          <span class="hm-label">帧率 / 延迟</span>
+          <strong data-testid="hud-fps-latency">0 fps · -- ms</strong>
+        </div>
+        <div class="hm-diag-metric">
+          <span class="hm-label">编码 / 分辨率</span>
+          <strong data-testid="hud-codec-res">-- · --</strong>
+        </div>
+        <div class="hm-diag-metric">
+          <span class="hm-label">收帧 / 解码 / 渲染</span>
+          <strong data-testid="hud-frame-counts">0 / 0 / 0</strong>
+        </div>
+        <div class="hm-diag-metric">
+          <span class="hm-label">队列 / 丢帧 / 错误</span>
+          <strong data-testid="hud-error-counts">Q0 · D0 · E0</strong>
+        </div>
+      </div>
+      <p class="hm-diag-note" data-testid="hud-last-error" hidden></p>
+      <div class="hm-diag-controls">
+        <label class="hm-diag-select-wrap">
+          <span>解码层</span>
+          <select data-testid="hud-tier-select">
+            <option value="auto">自动 (T1→T4)</option>
+            <option value="1">Tier 1 · HW</option>
+            <option value="2">Tier 2 · SW</option>
+            <option value="3">Tier 3 · MSE</option>
+            <option value="4">Tier 4 · 诊断</option>
+          </select>
+        </label>
+        <button type="button" class="hm-btn" data-testid="btn-hud-idr">请求关键帧</button>
+        <button type="button" class="hm-btn" data-testid="btn-hud-reset-decoder">重置解码器</button>
+        <button type="button" class="hm-btn hm-btn-accent" data-testid="btn-copy-diagnostics">复制诊断</button>
+      </div>
+    </aside>
+
+    <!-- Slide-over Control Drawer -->
+    <div id="drawer-backdrop" class="hm-backdrop" hidden data-testid="drawer-backdrop"></div>
+    <aside id="control-drawer" class="hm-drawer" hidden aria-hidden="true" data-testid="harmony-drawer">
+      <div class="hm-drawer-head">
+        <div>
+          <h2>平板控制面板</h2>
+          <p class="hm-drawer-sub" data-testid="drawer-session-summary">未连接到主机</p>
+        </div>
+        <button type="button" class="hm-icon-btn" data-testid="btn-drawer-close" aria-label="关闭控制面板">✕</button>
+      </div>
+
+      <div class="hm-drawer-body">
+        <!-- Display & Stream Preset -->
+        <section class="hm-section">
+          <h3>显示与画质</h3>
+          <div class="hm-form-grid">
+            <label>
+              <span>显示器</span>
+              <select data-testid="drawer-display-select"></select>
+            </label>
+            <label>
+              <span>画质预设</span>
+              <select data-testid="setting-preset">
+                <option value="smooth">流畅 (720p)</option>
+                <option value="balanced" selected>均衡 (1080p)</option>
+                <option value="ultra">高清 (2K)</option>
+                <option value="max">极限画质</option>
+              </select>
+            </label>
+            <label>
+              <span>视频编码</span>
+              <select data-testid="setting-codec">
+                <option value="h264">H.264 (高兼容)</option>
+                <option value="hevc">HEVC / H.265</option>
+              </select>
+            </label>
+            <label>
+              <span>目标帧率</span>
+              <select data-testid="setting-fps">
+                <option value="30">30 fps</option>
+                <option value="60" selected>60 fps</option>
+                <option value="90">90 fps</option>
+                <option value="120">120 fps</option>
+              </select>
+            </label>
+          </div>
+          <label class="hm-range-row">
+            <span>目标码率：<strong data-testid="setting-bitrate-val">12 Mbps</strong></span>
+            <input type="range" min="4" max="60" step="2" value="12" data-testid="setting-bitrate" />
+          </label>
+          <div class="hm-row-actions">
+            <button type="button" class="hm-btn hm-btn-accent" data-testid="btn-apply-stream">应用画质参数</button>
+            <button type="button" class="hm-btn" data-testid="btn-drawer-idr">请求关键帧</button>
+            <button type="button" class="hm-btn" data-testid="btn-reset-zoom">重置缩放</button>
+          </div>
+        </section>
+
+        <!-- Quick Hotkeys -->
+        <section class="hm-section">
+          <h3>快捷热键 &amp; 键鼠</h3>
+          <div class="hm-hotkey-grid" data-testid="harmony-hotkey-grid">
+            <button type="button" class="hm-btn" data-hotkey="win" data-testid="hotkey-win">Win</button>
+            <button type="button" class="hm-btn" data-hotkey="alt_tab" data-testid="hotkey-alt-tab">Alt+Tab</button>
+            <button type="button" class="hm-btn" data-hotkey="ctrl_alt_del" data-testid="hotkey-ctrl-alt-del">Ctrl+Alt+Del</button>
+            <button type="button" class="hm-btn" data-hotkey="ctrl_shift_esc" data-testid="hotkey-ctrl-shift-esc">Ctrl+Shift+Esc</button>
+            <button type="button" class="hm-btn" data-hotkey="win_d" data-testid="hotkey-win-d">Win+D</button>
+            <button type="button" class="hm-btn" data-hotkey="esc" data-testid="hotkey-esc">Esc</button>
+            <button type="button" class="hm-btn" data-testid="hotkey-pointer-capture">指针锁定 (Ctrl+Alt+Shift+P)</button>
+            <button type="button" class="hm-btn" data-testid="hotkey-release-all">释放全部按键 (Ctrl+Alt+Shift+Q)</button>
+          </div>
+          <p class="hm-hint-line">本地快捷键：<code>Ctrl+Alt+Shift+P</code> 指针锁定 · <code>Q</code> 紧急释放 · <code>K</code> 开关面板</p>
+        </section>
+
+        <!-- Clipboard Sync -->
+        <section class="hm-section">
+          <h3>剪贴板同步</h3>
+          <textarea rows="3" class="hm-textarea" placeholder="在此输入文本发送到电脑，或拉取电脑剪贴板..." data-testid="drawer-clipboard-text"></textarea>
+          <div class="hm-row-actions">
+            <button type="button" class="hm-btn" data-testid="btn-clip-pull">拉取电脑剪贴板</button>
+            <button type="button" class="hm-btn hm-btn-accent" data-testid="btn-clip-push">发送到电脑</button>
+          </div>
+          <p class="hm-sub-status" data-testid="drawer-clipboard-msg"></p>
+        </section>
+
+        <!-- File Upload (XHR progress + drag-drop) -->
+        <section class="hm-section">
+          <h3>发送文件到电脑</h3>
+          <input type="file" id="file-upload-input" hidden data-testid="file-upload-input" />
+          <div class="hm-row-actions">
+            <button type="button" class="hm-btn hm-btn-accent" data-testid="btn-upload-pick">选择文件上传</button>
+            <span class="hm-sub-status" data-testid="upload-status-text">支持拖拽文件到远程画面直接上传</span>
+          </div>
+          <div class="hm-progress-wrap" hidden data-testid="upload-progress-wrap">
+            <div class="hm-progress-bar" data-testid="upload-progress-bar" style="width:0%"></div>
+          </div>
+        </section>
+
+        <!-- Tablet / Onboarding / Session -->
+        <section class="hm-section">
+          <h3>平板与会话</h3>
+          <div class="hm-row-actions">
+            <button type="button" class="hm-btn" data-testid="btn-open-onboarding">鸿蒙证书与桌面指南</button>
+            <button type="button" class="hm-btn" data-testid="btn-drawer-copy-diag">复制诊断</button>
+            <button type="button" class="hm-btn hm-btn-danger" data-testid="btn-disconnect">断开连接</button>
+          </div>
+          <p class="hm-sub-status" data-testid="wakelock-status">屏幕常亮：待激活</p>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Fullscreen Landscape Pairing Overlay -->
+    <section id="pairing-overlay" class="hm-pairing-overlay" data-testid="harmony-pairing-overlay">
+      <div class="hm-pairing-shell">
+        <div class="hm-pairing-main">
+          <div class="hm-brand-row">
+            <img src="/harmony/icon.svg" alt="CampusStream" class="hm-brand-icon" width="44" height="44" />
+            <div>
+              <h1>CampusStream 鸿蒙平板端</h1>
+              <p class="hm-brand-sub" data-testid="pairing-host-summary">正在连接同源主机探测信息...</p>
+            </div>
+          </div>
+
+          <div class="hm-disconnect-card" hidden data-testid="pairing-disconnect-banner">
+            <strong data-testid="pairing-disconnect-title">连接已中断</strong>
+            <p data-testid="pairing-disconnect-desc"></p>
+          </div>
+
+          <!-- 30s pair_pending countdown card -->
+          <div class="hm-pending-card" hidden data-testid="pair-pending-card">
+            <div class="hm-pending-head">
+              <strong>等待电脑端确认配对</strong>
+              <span class="hm-pending-timer" data-testid="pair-pending-countdown">30s</span>
+            </div>
+            <p data-testid="pair-pending-message">请在被控电脑弹出的授权窗口中点击「允许」以建立信任连接。</p>
+            <button type="button" class="hm-btn" data-testid="btn-cancel-pending">取消等待</button>
+          </div>
+
+          <form id="pairing-form" class="hm-pairing-form" data-testid="pairing-form">
+            <label class="hm-field">
+              <span>6 位配对码 / PIN 或连接码（<code>campusrdp://v2/...</code> / <code>v1</code>）</span>
+              <input
+                type="text"
+                id="pairing-input"
+                autocomplete="off"
+                placeholder="输入 6 位配对码，或粘贴 campusrdp://v2/... 连接码"
+                data-testid="pairing-input"
+              />
+            </label>
+
+            <div class="hm-trusted-row" hidden data-testid="trusted-device-row">
+              <span data-testid="trusted-device-label">已保存本平板受信任凭据，可直接一键重连</span>
+              <button type="button" class="hm-link-btn" data-testid="btn-clear-trusted">清除信任</button>
+            </div>
+
+            <div class="hm-pairing-actions">
+              <button type="submit" class="hm-btn hm-btn-primary" data-testid="btn-pair-connect">立即连接</button>
+              <button type="button" class="hm-btn hm-btn-accent" hidden data-testid="btn-trusted-reconnect">受信任一键重连</button>
+              <button type="button" class="hm-btn" data-testid="btn-pairing-onboarding">证书与安装向导</button>
+            </div>
+            <p class="hm-pairing-err" hidden data-testid="pairing-err"></p>
+          </form>
+        </div>
+
+        <aside class="hm-pairing-side">
+          <h2>华为 MatePad 专属体验</h2>
+          <ul class="hm-feature-list">
+            <li><strong>4 级自适应解码</strong>：WebCodecs 硬解 → 软解 → MSE fMP4 → 诊断降级，异常自动切换。</li>
+            <li><strong>磁吸键盘 + 蓝牙鼠键</strong>：完整 Win32 扫描码、5 键鼠标、精准滚轮与 <code>Ctrl+滚轮</code> 缩放。</li>
+            <li><strong>本地防冲突热键</strong>：<code>Ctrl+Alt+Shift+P</code> 指针锁定 · <code>Q</code> 释放卡键 · <code>K</code> 面板开关。</li>
+            <li><strong>纯校园网同源加密</strong>：仅连接当前局域网主机，零公网探测。</li>
+          </ul>
+          <div class="hm-side-ca">
+            <div class="hm-side-ca-row">
+              <span>HTTPS / WebCodecs 证书</span>
+              <a class="hm-btn hm-btn-sm" href="/ca.crt" download="campusstream-root-ca.crt" data-testid="btn-ca-download">下载 /ca.crt</a>
+            </div>
+            <p class="hm-ca-fp" data-testid="ca-fingerprint">SHA-256：--</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- HarmonyOS /ca.crt + Add to Home Screen Onboarding Sheet -->
+    <div id="onboarding-backdrop" class="hm-backdrop" hidden data-testid="onboarding-backdrop"></div>
+    <section id="onboarding-modal" class="hm-modal" hidden role="dialog" aria-modal="true" aria-label="鸿蒙证书与添加到桌面向导" data-testid="onboarding-modal">
+      <div class="hm-modal-head">
+        <h2>HarmonyOS 证书信任 &amp; 全屏桌面快捷方式</h2>
+        <button type="button" class="hm-icon-btn" data-testid="btn-onboarding-close" aria-label="关闭向导">✕</button>
+      </div>
+      <div class="hm-modal-body">
+        <div class="hm-modal-block">
+          <div class="hm-side-ca-row">
+            <h3>1. 安装校园网局域网根证书（解锁 WebCodecs 硬解）</h3>
+            <a class="hm-btn hm-btn-accent" href="/ca.crt" download="campusstream-root-ca.crt" data-testid="btn-modal-ca-download">一键下载 /ca.crt</a>
+          </div>
+          <p class="hm-ca-fp" data-testid="modal-ca-fingerprint">证书指纹 SHA-256：--</p>
+          <ol class="hm-steps-list" data-testid="onboarding-ca-steps"></ol>
+        </div>
+        <div class="hm-modal-block">
+          <h3>2. 添加到桌面（全屏横屏 PWA 体验）</h3>
+          <ol class="hm-steps-list" data-testid="onboarding-pwa-steps">
+            <li>确认地址栏显示安全锁且当前网址为 <code>/harmony/</code>。</li>
+            <li>点击华为浏览器右上角或底部菜单「⋮ / 更多」→「添加到桌面 / 添加到主屏幕」。</li>
+            <li>从桌面图标启动后将自动以横屏全屏模式运行，无地址栏遮挡并支持键盘锁定。</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Toast -->
+    <div id="harmony-toast" class="hm-toast" hidden role="status" aria-live="polite" data-testid="harmony-toast"></div>
+  </div>
+
+  <script type="module" src="/harmony/harmony_app.js"></script>
+</body>
+</html>

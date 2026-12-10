@@ -171,6 +171,27 @@
         android:textSize="13sp" />
 
     <com.google.android.material.materialswitch.MaterialSwitch
+        android:id="@+id/switch_setting_harmony_compat"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="鸿蒙/卓易通兼容模式（Texture + 稳定解码）"
+        android:textColor="#E2E8F0"
+        android:textSize="13sp" />
+
+    <TextView
+        android:id="@+id/btn_reset_decoder_cache"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:layout_marginTop="4dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_chip_idle"
+        android:gravity="center"
+        android:text="重置解码器缓存"
+        android:textColor="#38BDF8"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <com.google.android.material.materialswitch.MaterialSwitch
         android:id="@+id/switch_setting_fec_protect"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

@@ -10,11 +10,14 @@ import { AudioPlayer } from './audio_player.js';
 
 export class StreamClient {
   constructor({
-    canvas,
+    canvas = null,
     workerUrl = '/shared/video_worker.js',
     workletUrl = '/shared/pcm_worklet.js',
     telemetryUrl = '/api/telemetry',
+    authTimeoutMs = 10000,
+    videoSink = null,
     onAuthOk = null,
+    onPairPending = null,
     onStatus = null,
     onPresetChanged = null,
     onDisplayChanged = null,
@@ -24,14 +27,22 @@ export class StreamClient {
     onHudUpdate = null,
     onError = null,
     onClose = null,
-  }) {
+    onDisconnect = null,
+  } = {}) {
     this.canvas = canvas;
     this.workerUrl = workerUrl;
     this.workletUrl = workletUrl;
     this.telemetryUrl = telemetryUrl;
+    this.defaultAuthTimeoutMs =
+      Number.isFinite(Number(authTimeoutMs)) && Number(authTimeoutMs) > 0
+        ? Number(authTimeoutMs)
+        : 10000;
+    this.videoSink = videoSink || null;
+    this._activeVideoSink = null;
 
     this.callbacks = {
       onAuthOk,
+      onPairPending,
       onStatus,
       onPresetChanged,
       onDisplayChanged,
@@ -41,6 +52,7 @@ export class StreamClient {
       onHudUpdate,
       onError,
       onClose,
+      onDisconnect,
     };
 
     this.ws = null;
@@ -50,6 +62,7 @@ export class StreamClient {
     this.clockSync = new ClockSyncClient();
 
     this.sessionToken = null;
+    this.deviceId = null;
     this.connected = false;
     this.authenticated = false;
     this.activeTransport = 'wss';
@@ -64,6 +77,10 @@ export class StreamClient {
     this._telemetryTimer = null;
     this._hostTelemetryTimer = null;
     this._pendingConnect = null;
+    this._connectPairPending = null;
+    this._connectOnDisconnect = null;
+    this._lastDisconnectReason = null;
+    this._lastDisconnectMessage = null;
     this._lastIdrReqMs = 0;
     this._rpcSeq = 0;
     this._pendingRpc = new Map();
@@ -100,7 +117,14 @@ export class StreamClient {
     this._initVideoPipeline();
   }
 
+  _getVideoSink() {
+    return this._activeVideoSink || this.videoSink || null;
+  }
+
   _initVideoPipeline() {
+    if (this.videoSink || !this.canvas) {
+      return;
+    }
     const canWebCodecs =
       Boolean(globalThis.isSecureContext) &&
       typeof VideoDecoder !== 'undefined' &&
@@ -194,6 +218,11 @@ export class StreamClient {
     }
   }
 
+  reportFrameRendered(ev) {
+    if (!ev || typeof ev !== 'object') return;
+    this._onFrameRendered(ev);
+  }
+
   _recordRateSample(wireBytes) {
     const now = performance.now();
     this._rateSamples.push({ ts: now, bytes: wireBytes });
@@ -226,6 +255,9 @@ export class StreamClient {
     this._statusLog = [];
     this._lastIdrReqMs = 0;
     this.sessionToken = null;
+    this.deviceId = null;
+    this._lastDisconnectReason = null;
+    this._lastDisconnectMessage = null;
     this.activePreset = null;
     this.activeDisplay = null;
     this.displays = [];
@@ -256,25 +288,43 @@ export class StreamClient {
     };
     this.worker?.postMessage({ type: 'reset' });
     this.fallbackViewer?.reset?.();
+    this._getVideoSink()?.reset?.();
   }
 
   connect({
     wsUrl,
     pin = '',
+    pairCode = '',
     sessionToken = '',
+    deviceId = '',
+    deviceToken = '',
+    remember,
     clientType = 'web',
     clientName = 'CampusStream-Web',
     mediaTransport = 'wss',
     transportLabel = '',
     fecPercent,
     mediaFecPercent,
+    authTimeoutMs,
+    videoSink = null,
+    onPairPending = null,
+    onDisconnect = null,
   }) {
     this.disconnect();
     this._resetSessionState();
+    this._activeVideoSink = videoSink || null;
+    this._connectPairPending = typeof onPairPending === 'function' ? onPairPending : null;
+    this._connectOnDisconnect = typeof onDisconnect === 'function' ? onDisconnect : null;
     if (transportLabel) this.transportLabel = transportLabel;
+
+    const initialAuthTimeoutMs =
+      Number.isFinite(Number(authTimeoutMs)) && Number(authTimeoutMs) > 0
+        ? Number(authTimeoutMs)
+        : this.defaultAuthTimeoutMs;
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      let authTimer = null;
       let ws;
       try {
         const parsed = new URL(wsUrl);
@@ -295,19 +345,17 @@ export class StreamClient {
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
 
-      const authTimer = setTimeout(() => {
-        finish(new Error('WebSocket authentication timeout'));
-        try {
-          ws.close();
-        } catch {
-          // ignore
+      const clearAuthTimer = () => {
+        if (authTimer) {
+          clearTimeout(authTimer);
+          authTimer = null;
         }
-      }, 10000);
+      };
 
       const finish = (err, res) => {
         if (settled) return;
         settled = true;
-        clearTimeout(authTimer);
+        clearAuthTimer();
         if (this._pendingConnect && this._pendingConnect.ws === ws) {
           this._pendingConnect = null;
         }
@@ -315,10 +363,30 @@ export class StreamClient {
         else resolve(res);
       };
 
+      const scheduleAuthTimer = (timeoutMs) => {
+        clearAuthTimer();
+        if (settled) return;
+        authTimer = setTimeout(() => {
+          const timeoutErr = new Error('WebSocket authentication timeout');
+          timeoutErr.code = 'ERR_AUTH_TIMEOUT';
+          finish(timeoutErr);
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        }, timeoutMs);
+      };
+
+      scheduleAuthTimer(initialAuthTimeoutMs);
+
       this._pendingConnect = {
         ws,
         abort: (reason = 'Disconnected') => {
           finish(new Error(reason));
+        },
+        fail: (err) => {
+          finish(err);
         },
       };
 
@@ -329,7 +397,11 @@ export class StreamClient {
         const authPayload = {
           type: 'auth',
           pin: pin || undefined,
+          pairCode: pairCode || undefined,
           sessionToken: sessionToken || undefined,
+          deviceId: deviceId || undefined,
+          deviceToken: deviceToken || undefined,
+          ...(remember !== undefined && remember !== null ? { remember: Boolean(remember) } : {}),
           clientType,
           clientName,
           mediaTransport,
@@ -341,7 +413,7 @@ export class StreamClient {
       };
 
       ws.onmessage = (ev) => {
-        if (ev.data instanceof ArrayBuffer) {
+        if (ev.data instanceof ArrayBuffer || ArrayBuffer.isView(ev.data)) {
           this._handleBinaryFrame(ev.data);
           return;
         }
@@ -360,9 +432,19 @@ export class StreamClient {
           return;
         }
 
+        if ((msg.type === 'pair_pending' || msg.type === 'auth_pending') && !settled) {
+          const rawMs = Number(msg.timeoutMs ?? msg.detail?.timeoutMs);
+          const pendingTimeoutMs = Number.isFinite(rawMs) && rawMs > 0 ? rawMs : 30000;
+          scheduleAuthTimer(pendingTimeoutMs + 5000);
+          const pairPendingCb = this._connectPairPending || this.callbacks.onPairPending;
+          pairPendingCb?.({ ...msg, timeoutMs: pendingTimeoutMs });
+          return;
+        }
+
         if (msg.type === 'auth_ok') {
           this.authenticated = true;
           this.sessionToken = msg.sessionToken;
+          this.deviceId = msg.deviceId || this.deviceId || null;
           this.activeTransport = msg.mediaTransport || mediaTransport;
           if (!transportLabel) {
             this.transportLabel = this.activeTransport.toUpperCase();
@@ -382,6 +464,10 @@ export class StreamClient {
         if (msg.type === 'auth_error') {
           const err = new Error(msg.message || msg.code || 'Authentication failed');
           err.code = msg.code || 'ERR_AUTH_FAILED';
+          if (msg.reason !== undefined) err.reason = msg.reason;
+          if (msg.scope !== undefined) err.scope = msg.scope;
+          if (msg.remainingAttempts !== undefined) err.remainingAttempts = msg.remainingAttempts;
+          if (msg.retryAfterMs !== undefined) err.retryAfterMs = msg.retryAfterMs;
           this.callbacks.onError?.(err);
           finish(err);
           return;
@@ -401,8 +487,22 @@ export class StreamClient {
         this.authenticated = false;
         this._stopLoops();
         this._rejectPendingRpcs(`WebSocket closed (code=${ev?.code ?? 1006})`);
-        this.callbacks.onClose?.(ev);
-        finish(new Error(`WebSocket closed before auth (code=${ev.code})`));
+        const closeReason = ev?.reason || this._lastDisconnectReason || '';
+        const closeEv =
+          (ev && typeof ev === 'object' && (ev.reason || !closeReason))
+            ? ev
+            : { code: ev?.code ?? 1006, reason: closeReason, wasClean: Boolean(ev?.wasClean) };
+        this.callbacks.onClose?.(closeEv);
+        const preAuthErr = new Error(
+          closeReason
+            ? `WebSocket closed before auth (code=${ev?.code}, reason=${closeReason})`
+            : `WebSocket closed before auth (code=${ev?.code})`
+        );
+        if (closeReason) {
+          preAuthErr.code = closeReason;
+          preAuthErr.reason = closeReason;
+        }
+        finish(preAuthErr);
       };
     });
   }
@@ -420,6 +520,32 @@ export class StreamClient {
       this.metrics.framesReceived += 1;
       this.metrics.codec = pkt.codec;
       this._recordRateSample(pkt.wireBytes);
+
+      const sink = this._getVideoSink();
+      if (sink) {
+        if (typeof sink.pushPacket === 'function') {
+          sink.pushPacket(
+            {
+              seq: pkt.seq,
+              isKeyframe: pkt.isKeyframe,
+              codec: pkt.codec,
+              width: pkt.width,
+              height: pkt.height,
+              fps: pkt.fps,
+              presetIdx: pkt.presetIdx,
+              presetId: pkt.presetId,
+              tCapUs: pkt.tCapUs,
+              tEncUs: pkt.tEncUs,
+              tSendUs: pkt.tSendUs,
+              tRecvUs,
+              payload: pkt.payload,
+              transport: this.activeTransport || 'wss',
+            },
+            tRecvUs
+          );
+        }
+        return;
+      }
 
       if (this.fallbackViewer) {
         this.fallbackViewer.pushPacket(pkt, tRecvUs);
@@ -480,6 +606,7 @@ export class StreamClient {
     if (msg.type === 'preset_changed') {
       this.activePreset = msg.preset || this.activePreset;
       this.worker?.postMessage({ type: 'reset' });
+      this._getVideoSink()?.reset?.();
       this.callbacks.onPresetChanged?.(msg);
       return;
     }
@@ -488,6 +615,7 @@ export class StreamClient {
       this.activeDisplay = msg.displayId || this.activeDisplay;
       this.activePreset = msg.preset || this.activePreset;
       this.worker?.postMessage({ type: 'reset' });
+      this._getVideoSink()?.reset?.();
       this.callbacks.onDisplayChanged?.(msg);
       return;
     }
@@ -517,10 +645,75 @@ export class StreamClient {
     }
 
     if (msg.type === 'fallback_frame') {
-      if (this.fallbackViewer?.pushFallbackFrame && typeof msg.dataBase64 === 'string' && msg.dataBase64.length > 0) {
+      const sink = this._getVideoSink();
+      const hasB64 = typeof msg.dataBase64 === 'string' && msg.dataBase64.length > 0;
+      const hasOther = Boolean(msg.dataUrl || msg.bytes);
+      if (sink && (hasB64 || hasOther)) {
+        if (typeof sink.pushFallbackJpeg === 'function') {
+          this.metrics.framesReceived += 1;
+          this.metrics.decoderMode = 'fallback';
+          const mime = String(msg.format || 'jpeg').toLowerCase().replace(/[^a-z0-9+.-]/g, '') || 'jpeg';
+          const payload = msg.dataUrl || (hasB64 ? `data:image/${mime};base64,${msg.dataBase64}` : msg.bytes);
+          sink.pushFallbackJpeg(payload, msg);
+          return;
+        }
+        if (typeof sink.pushFallbackFrame === 'function') {
+          this.metrics.framesReceived += 1;
+          this.metrics.decoderMode = 'fallback';
+          sink.pushFallbackFrame(msg);
+          return;
+        }
+      }
+      if (this.fallbackViewer?.pushFallbackFrame && hasB64) {
         this.metrics.framesReceived += 1;
         this.metrics.decoderMode = 'fallback';
         this.fallbackViewer.pushFallbackFrame(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'disconnect' || msg.type === 'session_terminated') {
+      const reason = String(
+        msg.reason || msg.code || (msg.type === 'session_terminated' ? 'HOST_STOPPED' : 'DISCONNECTED')
+      ).trim();
+      const message = String(msg.message || msg.detail?.message || reason);
+      this._lastDisconnectReason = reason;
+      this._lastDisconnectMessage = message;
+
+      const disconnectCb = this._connectOnDisconnect || this.callbacks.onDisconnect;
+      disconnectCb?.({
+        type: msg.type,
+        reason,
+        code: msg.code || reason,
+        message,
+        raw: msg,
+      });
+
+      this.callbacks.onStatus?.({
+        statusType: msg.type === 'session_terminated' ? 'SESSION_TERMINATED' : 'DISCONNECT_REASON',
+        reason,
+        detail: { reason, message },
+      });
+
+      const isErrorReason =
+        reason === 'DEVICE_REVOKED' ||
+        reason === 'AUTH_LOCKED' ||
+        reason.startsWith('ERR_');
+      if (isErrorReason) {
+        const err = new Error(message || reason);
+        err.code = msg.code || reason;
+        err.reason = reason;
+        this.callbacks.onError?.(err);
+      }
+
+      if (this._pendingConnect && this._pendingConnect.ws === this.ws) {
+        const err = new Error(message || reason);
+        err.code = msg.code || reason;
+        err.reason = reason;
+        if (!isErrorReason) {
+          this.callbacks.onError?.(err);
+        }
+        this._pendingConnect.fail?.(err);
       }
       return;
     }
@@ -542,6 +735,17 @@ export class StreamClient {
     if (msg.type === 'status') {
       this._statusLog.push({ ts: Date.now(), ...msg });
       if (this._statusLog.length > 50) this._statusLog.shift();
+      if (
+        (msg.statusType === 'SESSION_TERMINATED' || msg.statusType === 'DISCONNECT_REASON') &&
+        (msg.reason || msg.detail?.reason)
+      ) {
+        const reason = String(msg.reason || msg.detail?.reason).trim();
+        const message = String(msg.detail?.message || msg.message || reason);
+        this._lastDisconnectReason = reason;
+        this._lastDisconnectMessage = message;
+        const disconnectCb = this._connectOnDisconnect || this.callbacks.onDisconnect;
+        disconnectCb?.({ type: msg.statusType, reason, code: reason, message, raw: msg });
+      }
       this.callbacks.onStatus?.(msg);
       return;
     }
@@ -549,7 +753,25 @@ export class StreamClient {
     if (msg.type === 'error') {
       const err = new Error(msg.message || msg.code || 'Host error');
       err.code = msg.code;
+      if (msg.reason !== undefined) err.reason = msg.reason;
       this.callbacks.onError?.(err);
+      if (
+        !this.authenticated &&
+        !msg.id &&
+        this._pendingConnect &&
+        this._pendingConnect.ws === this.ws &&
+        [
+          'ERR_AUTH_TIMEOUT',
+          'ERR_AUTH_FAILED',
+          'ERR_AUTH_LOCKED',
+          'DEVICE_REVOKED',
+          'ERR_DEVICE_REVOKED',
+          'ERR_PAIR_REJECTED',
+          'ERR_PAIR_TIMEOUT',
+        ].includes(String(msg.code || ''))
+      ) {
+        this._pendingConnect.fail?.(err);
+      }
     }
   }
 
@@ -753,6 +975,8 @@ export class StreamClient {
       this._pendingConnect = null;
       pending.abort('Disconnected before authentication completed');
     }
+    this._connectPairPending = null;
+    this._connectOnDisconnect = null;
     this._rejectPendingRpcs('Disconnected');
     if (this.ws) {
       try {
@@ -773,6 +997,8 @@ export class StreamClient {
   destroy() {
     this.disconnect();
     this.fallbackViewer?.destroy();
+    this._getVideoSink()?.destroy?.();
+    this._activeVideoSink = null;
     this.audioPlayer.destroy();
     if (this.worker) {
       this.worker.terminate();
